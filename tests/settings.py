@@ -32,6 +32,9 @@ INSTALLED_APPS = [
 # django_access when importable (zeno): tests/test_access_ownership.py proves the access declarations.
 if find_spec("django_access"):
     INSTALLED_APPS.append("django_access")
+# django_todo when importable (zeno): the task tests; without it they are skipped and the bridge is a no-op.
+if find_spec("django_todo"):
+    INSTALLED_APPS.append("django_todo")
 MIDDLEWARE = [
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -58,6 +61,8 @@ REST_FRAMEWORK = {
 }
 SPECTACULAR_SETTINGS = {"TITLE": "django-leads Admin API v2", "VERSION": "2.0.0", "OAS_VERSION": "3.1.0"}
 DATABASES = {"default": dj_database_url.config(default="sqlite://:memory:")}
+if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
+    INSTALLED_APPS.append("django.contrib.postgres")  # the GinIndex of Company.attributes
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}

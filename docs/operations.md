@@ -22,13 +22,57 @@ column after stripping surrounding whitespace (`" domain "` matches `domain`); v
 same stripped mapping, so a padded header never imports empty values. Columns (all optional, unknown ones ignored):
 `company_name`, `domain`, `website`, `lead_type` (older files: `company_type`, read when `lead_type` is absent),
 `industry`, `first_name`, `last_name`, `email`, `job_title`, `language` (ISO 639-1), `legal_basis` (`consent`,
-`legitimate_interest`, `contract`), `phone`.
+`legitimate_interest`, `contract`), `phone`, `origin` (free text, ≤ 64; fills only an empty origin).
 
 - The company domain is `domain`, else `website`, else the email host; a free-mail host without `domain`/`website`
   is skipped.
 - A row without email and without a name creates or matches only the company.
 - A `lead_type` that is not an active lead type of the channel (case-insensitive) imports as `UNKNOWN`, not a skip.
 - An email whose token is in `ErasedAddress` skips the whole row — no company, no contact.
+- `attr.<key>` columns fill company attributes, `contact.attr.<key>` columns contact attributes — read only when the
+  key is an active definition of the channel for that entity. Values are normalised like an API value (a
+  `multiselect` cell is comma-separated, a `bool` cell `true`/`false`/`yes`/`no`/`1`/`0`); a blank cell sets nothing;
+  `required` is not enforced by the import. A matched company or contact gets only the keys it does not hold yet.
+
+`description` (free text) fills the company notes; any other column is reported in `ignored_columns`. A file in
+another encoding (cp1250, UTF-16 with BOM), with another separator (`;`, tab, `|`) or an `.xlsx` (first sheet) is read
+the same way when its header holds these exact names.
+
+### Column mapping (files with their own headers)
+
+A file named the way people name spreadsheet columns (`Nazwa firmy`, `WWW`, `Adres e-mail`, `Imię i nazwisko`, `NIP`)
+goes through `POST imports/preview/`, then `POST imports/` with the confirmed `mapping` (`api.md` § Timeline and
+imports). The file is read whole: CSV with the separator sniffed from its first lines and the encoding UTF-8 (BOM),
+UTF-16 (BOM) or else cp1250; `.xlsx` through openpyxl, first sheet, the first non-empty row as header, cell values as
+a CSV export shows them (`48600100200.0` → `48600100200`, dates ISO). Empty rows are dropped, so report row numbers
+count non-empty rows. The mapped file is rewritten as the import's own CSV before it is stored — the queued run and
+its report are those of an exact-name file.
+
+The proposal for each column, first match wins:
+
+1. the exact column name (`company_name`, `attr.<key>` of an active definition) — confidence 1.0;
+2. a custom field whose key or label is the header — 0.97;
+3. a word of `services/import_vocabulary.py` (PL / EN / DE synonyms per field, compared without case, accents,
+   spaces, `_`, `-`, a plural `s`) — 0.95; a concept without a built-in field (NIP, REGON, KRS, street, city, postal
+   code, country, employees, …) goes to a custom field named like it, else it is ignored as `no_crm_field`;
+4. a synonym as whole words inside a longer header (`Telefon komórkowy służbowy`) — 0.75 (0.55 for a lone `nazwa`,
+   `adres`, …);
+5. the values (the first 200 non-empty ones, ≥ 80 % must fit): email, website (scheme, `www.` or a path) or domain,
+   postal code `00-000`, NIP and REGON with a valid check digit, phone (7–15 digits), an active lead type
+   code, a language code — 0.6–0.8. Values that are clearly addresses, sites or phones overrule a free-text header
+   (`Kontakt` full of emails is the email column);
+
+The legal basis is never guessed from values: a header word proposes it, otherwise it is the user's choice. An import
+takes only a mapping object (`{column: field | "ignore"}`), never a proposal on trust.
+
+Limits (`install.md` § Settings): `LEADS_IMPORT_MAX_ROWS`, `LEADS_IMPORT_MAX_COLUMNS` and, for an `.xlsx`,
+`LEADS_IMPORT_MAX_UNPACKED_MB` of its parts once unpacked; they apply to every import endpoint, the exact-name import
+included. A file over a limit, and a corrupt sheet, are a 400. The header must be the first non-empty row: a title row
+above it becomes the header.
+
+One field takes one column: the user's choice, then the higher confidence, then the earlier column; the others are
+ignored as `duplicate_field`. `full_name` is split (`Jan Kowalski` → Jan / Kowalski, `Kowalski, Jan` → Jan /
+Kowalski) and gives way to `first_name` / `last_name` columns.
 
 ### How a run works
 
@@ -38,6 +82,21 @@ addresses, companies, contacts) and bulk writes per chunk, committed in one tran
 and `last_row_done`. A retry (`OperationalError`, 3 retries with backoff) resumes after the last committed row. A bulk
 write the database rejects is redone row by row in savepoints. The file is deleted once the batch is `done` or
 `failed`, and kept across a retry.
+
+### Running first-stage rules (`run_rules`)
+
+`POST imports/` takes the multipart field `run_rules` (`true` / `false`, default `false`) next to `file`;
+`leads_import_csv --run-rules` does the same. With it, every company the import **creates** enters its first stage
+with `stage_entered` once its chunk commits — one `evaluate_rules` task on `leads_default` per created company, and
+from there the first stage's rules (drafts for review). Matched companies fire nothing. The batch shows `run_rules`
+and `rules_queued` (= created companies); size the queue and the reviewers for it before importing a large file.
+
+### Owner of imported companies (`owner_id`)
+
+`POST imports/` takes the optional multipart field `owner_id` (an active staff user, `GET assignable-users/`); it is
+stored on the batch. Companies the import creates get that owner; matched companies get it only while they have
+none — an owned company never changes hands through an import, and the import writes no `owner:` note. Without the
+field created companies have no owner; assign them later with `POST companies/assign/`.
 
 ### Report codes
 
@@ -52,6 +111,19 @@ Skipped rows (`{row, reason}`, at most `LEADS_IMPORT_REPORT_MAX`):
 | `too_long:<field>` | a value longer than its column |
 | `erased_address` | the address was erased or anonymised |
 | `conflict` / `invalid_value` | the database rejected the row alone (integrity / data error) |
+
+A bad value in an `attr.<key>` / `contact.attr.<key>` cell never skips the row: only that value is dropped and the
+batch counts one warning `bad_attribute:<key>` per row in `warnings` (`{reason: rows}`; the key, never the value; a
+skipped row counts none). Optional data does not cost a lead.
+
+Sender brand: the channel defines a `select` company attribute `sender_brand` (setting
+`LEADS_SENDER_BRAND_ATTRIBUTE`) whose option values are its mailbox brands (`acme`, `beta`), then fills it by the
+column `attr.sender_brand` (or the mapping target of the same name), by hand, or in bulk with
+`POST companies/bulk-attribute/`. Filter the list with `attr.sender_brand=acme` (needs `show_in_list`).
+
+Columns the import does not read (unknown names, attribute columns without an active definition) are named once
+per batch in `ignored_columns` (each header capped at 64 characters), never in the row report; the rows still
+import.
 
 File-level failures end the batch `failed` with `{row: 0, reason}` and never raise: `missing_header`, `csv_error`,
 `encoding_error`, `no_stages`, `database_error` (after the last retry), `internal_error`, `missing_file` (the worker
@@ -71,6 +143,14 @@ Task `django_leads.fail_stale_import_batches` (beat every 10 minutes) returns `{
    Submissions skipped by design (free-mail, unknown channel, erased address) are re-tried by every sweep inside
    those 24 h at no effect.
 
+## Templates: attribute placeholders
+
+The draft context of a communicator template carries the company attributes as `attr` and the contact attributes as
+`contact_attr` next to the flat keys (`company_name`, `domain`, `lead_type`, `industry`, `hooks`, …, unchanged).
+Communicator renders `str.format` placeholders, so a template writes `{attr[size]}` or `{contact_attr[role]}`. Every
+active key is present: a key without a value renders empty, a multiselect as a comma-separated list, a bool as
+`True` / `False`. A key that is not defined at all also renders empty in a fresh draft, never as a render failure.
+
 ## GDPR
 
 | Request | Command | API |
@@ -81,8 +161,9 @@ Task `django_leads.fail_stale_import_batches` (beat every 10 minutes) returns `{
 Export: `{email, generated_at, modules}` from every installed app with a `gdpr` module (leads: `Contact`,
 `Company`, `Activity`). Erasure is irreversible and runs in one transaction: a `note` "gdpr erase requested" on every
 affected company (actor = user or `manage.py`), then every module's hook. Leads remembers the token even when no
-contact matches (so a later import or form cannot re-create the address), anonymises the contacts and scrubs their
-Activities. After commit `contact_anonymised` makes communicator suppress the token on every channel.
+contact matches (so a later import or form cannot re-create the address), anonymises the contacts (their attributes
+cleared — contact attributes are personal data and are part of the export) and scrubs their Activities. Company
+attributes are company data and stay. After commit `contact_anonymised` makes communicator suppress the token on every channel.
 
 A blank address is refused everywhere — it would match every contact without an email.
 
@@ -98,7 +179,7 @@ stage, and the contact has no Activity of its own after the cutoff. Shorten or l
 
 | Need | Production shell | Development (`ENVIRONMENT=development`) |
 |---|---|---|
-| Import without a worker | `leads_import_csv --sync` | `POST test/import-now/` |
+| Import without a worker | `leads_import_csv --sync` | `POST test/import-now/` (takes `mapping` too) |
 | Evaluate rules now | `rule_service.evaluate_rules(company, trigger, stage=…)` | `POST test/evaluate/` |
 | Rotation scan | `tasks.rotate_unresponsive.delay()` | `POST test/rotate-now/` (this channel) |
 | Retention at a given clock | `tasks.anonymise_inactive.delay(as_of="<ISO>")` | `POST test/anonymise-now/` `{as_of}` (every channel) |

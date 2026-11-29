@@ -1,7 +1,7 @@
 
 [project]
 name = "entirius-django-leads"
-version = "0.4.0"
+version = "0.5.0"
 description = "Leads and B2B pipeline module for Entirius: companies, contacts, stages, rules and recipient selection"
 keywords = ["django", "leads", "crm", "b2b", "sales-pipeline", "gdpr", "ecommerce", "entirius"]
 classifiers = [
@@ -39,16 +39,22 @@ dependencies = [
     "entirius-django-utils>=2.3.0",
     "entirius-django-regional>=2.0.1",
     "entirius-django-agreements>=2.1.0",
-    "entirius-django-communicator>=0.4.0",
+    "entirius-django-communicator>=0.5.0",
     "entirius-django-siteintel>=0.1.0",
+    # .xlsx imports (first sheet); MIT. defusedxml makes openpyxl refuse XML entity bombs.
+    "openpyxl>=3.1",
+    "defusedxml>=0.7",
 ]
 
 [project.optional-dependencies]
 dev  = ["ruff", "pre-commit"]
 # Soft dependency: form submissions become contacts only when django_contact_forms is installed.
 contact-forms = ["entirius-django-contact-forms"]
-# Soft dependency: reply and analysis failures notify sales admins only when django_notifications is installed.
-notifications = ["entirius-django-notifications>=0.1.0"]
+# Soft dependency: reply and analysis failures notify sales admins only when django_notifications is installed
+# (0.3.0: alerts go to one person, `recipient_user_id`).
+notifications = ["entirius-django-notifications>=0.3.0"]
+# Soft dependency: replies become tasks and tasks show in the timeline only when django_todo is installed.
+todo = ["entirius-django-todo>=0.1.0"]
 test = [
     "pytest",
     "pytest-django",
@@ -56,7 +62,8 @@ test = [
     "psycopg[binary]>=3.1",
     "dj-database-url>=2.0",
     "entirius-django-contact-forms",
-    "entirius-django-notifications>=0.1.0",
+    "entirius-django-notifications>=0.3.0",
+    "entirius-django-todo>=0.1.0",
 ]
 
 [project.entry-points.leads_connectors]
@@ -69,8 +76,6 @@ Documentation = "https://github.com/entirius/entirius-django-leads/tree/develop/
 Repository = "https://github.com/entirius/entirius-django-leads"
 Changelog = "https://github.com/entirius/entirius-django-leads/blob/develop/CHANGELOG.md"
 Issues = "https://github.com/entirius/entirius-django-leads/issues"
-
-# agreements 2.1.0, utils 2.1.0 and the leads-platform modules are not on PyPI until their releases — resolve the sibling clones.
 
 [build-system]
 requires = ["hatchling"]

@@ -18,8 +18,17 @@ LEADS_IMPORT_CHUNK_SIZE = getattr(settings, "LEADS_IMPORT_CHUNK_SIZE", 500)
 LEADS_IMPORT_TMP_DIR = getattr(settings, "LEADS_IMPORT_TMP_DIR", str(Path(tempfile.gettempdir()) / "django_leads"))
 # A batch `pending`/`running` without progress for this long is failed (`stale`) by the sweep.
 LEADS_IMPORT_STALE_MINUTES = getattr(settings, "LEADS_IMPORT_STALE_MINUTES", 30)
+# Import file limits (csv and xlsx): data rows, columns, and the size of an .xlsx once unpacked. Over a limit the
+# upload is a 400 (`too_many_rows`, `too_many_columns`, `too_large`).
+LEADS_IMPORT_MAX_ROWS = getattr(settings, "LEADS_IMPORT_MAX_ROWS", 100_000)
+LEADS_IMPORT_MAX_COLUMNS = getattr(settings, "LEADS_IMPORT_MAX_COLUMNS", 200)
+LEADS_IMPORT_MAX_UNPACKED_MB = getattr(settings, "LEADS_IMPORT_MAX_UNPACKED_MB", 200)
 # Skipped rows kept in a batch report (row number + reason code); the counters always cover every row.
 LEADS_IMPORT_REPORT_MAX = getattr(settings, "LEADS_IMPORT_REPORT_MAX", 1000)
+
+# Key of the company attribute (a select the channel defines) whose value is the sender brand: the mailbox brand
+# communicator picks for the company's owner. Leads never creates the definition.
+LEADS_SENDER_BRAND_ATTRIBUTE = getattr(settings, "LEADS_SENDER_BRAND_ATTRIBUTE", "sender_brand")
 
 # contact_forms bridge: body keys read from `Lead.raw_data`.
 LEADS_FORM_CONSENT_KEYS = getattr(settings, "LEADS_FORM_CONSENT_KEYS", ["marketing_consent"])
