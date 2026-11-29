@@ -136,7 +136,7 @@ def test_funnel_endpoint(funnel, admin_api):
 def test_funnel_reversed_range_is_a_400_naming_date_to(funnel, admin_api):
     response = admin_api.get(api_url("reports/funnel/?date_from=2026-09-30&date_to=2026-09-01"))
     assert response.status_code == 400
-    assert "date_to" in str(response.json())
+    assert [d["field"] for d in response.json()["details"]] == ["date_to"]
 
 
 def test_funnel_one_day_range_is_valid(funnel, admin_api):
