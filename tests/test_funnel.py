@@ -131,3 +131,17 @@ def test_funnel_endpoint(funnel, admin_api):
     assert response.status_code == 200 and body["transitions"][0]["count"] == 2
     assert body["origins"] == [{"origin": "fair", "companies": 2}]
     assert admin_api.get(api_url("reports/funnel/?date_from=nope")).status_code == 400
+
+
+def test_funnel_reversed_range_is_a_400_naming_date_to(funnel, admin_api):
+    response = admin_api.get(api_url("reports/funnel/?date_from=2026-09-30&date_to=2026-09-01"))
+    assert response.status_code == 400
+    assert [d["field"] for d in response.json()["details"]] == ["date_to"]
+
+
+def test_funnel_one_day_range_is_valid(funnel, admin_api):
+    assert admin_api.get(api_url("reports/funnel/?date_from=2026-11-02&date_to=2026-11-02")).status_code == 200
+
+
+def test_funnel_forward_range_is_valid(funnel, admin_api):
+    assert admin_api.get(api_url("reports/funnel/?date_from=2026-09-01&date_to=2026-09-30")).status_code == 200
