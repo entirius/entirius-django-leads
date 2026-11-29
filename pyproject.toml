@@ -53,10 +53,8 @@ contact-forms = ["entirius-django-contact-forms"]
 # Soft dependency: reply and analysis failures notify sales admins only when django_notifications is installed
 # (0.3.0: alerts go to one person, `recipient_user_id`).
 notifications = ["entirius-django-notifications>=0.3.0"]
-# Soft dependency django_todo (replies become tasks, tasks show in the timeline): the extra
-# `todo = ["entirius-django-todo>=0.1.0"]` lands with the first todo release on PyPI — a requirement PyPI cannot
-# resolve breaks `uv lock`. Until then the host installs entirius-django-todo next to leads; the `test` extra takes it
-# from GitHub (`tool.uv.sources`, dev and CI only — published metadata stays PyPI-only).
+# Soft dependency: replies become tasks and tasks show in the timeline only when django_todo is installed.
+todo = ["entirius-django-todo>=0.1.0"]
 test = [
     "pytest",
     "pytest-django",
@@ -78,14 +76,6 @@ Documentation = "https://github.com/entirius/entirius-django-leads/tree/develop/
 Repository = "https://github.com/entirius/entirius-django-leads"
 Changelog = "https://github.com/entirius/entirius-django-leads/blob/develop/CHANGELOG.md"
 Issues = "https://github.com/entirius/entirius-django-leads/issues"
-
-# todo 0.1.0, notifications 0.3.0 (`recipient_user_id`, which leads' alerts pass) and communicator 0.5.0
-# (reply_plan_service, which leads imports) are not on PyPI yet: dev and CI resolve them from GitHub until their
-# releases; then these three lines go.
-[tool.uv.sources]
-entirius-django-notifications = { git = "https://github.com/entirius/entirius-django-notifications", branch = "develop" }
-entirius-django-todo = { git = "https://github.com/entirius/entirius-django-todo", branch = "develop" }
-entirius-django-communicator = { git = "https://github.com/entirius/entirius-django-communicator", branch = "develop" }
 
 [build-system]
 requires = ["hatchling"]

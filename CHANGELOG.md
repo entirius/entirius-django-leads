@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-11-29
 
 - **Fix: a reversed date range is a 400.** `GET reports/funnel/` and `GET activities/` with `date_from` after `date_to`
   answered 200 with an empty window; both now answer the v2 400 with a field error on `date_to`. One day

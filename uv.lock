@@ -665,7 +665,7 @@ wheels = [
 [[package]]
 name = "entirius-django-communicator"
 version = "0.5.0"
-source = { git = "https://github.com/entirius/entirius-django-communicator?branch=develop#584023e4df416acac45725b334c05dce910b7300" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "celery" },
     { name = "celery-once" },
@@ -684,6 +684,10 @@ dependencies = [
     { name = "nh3" },
     { name = "pydantic" },
     { name = "redis" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/78/59/ec233e868b7644af4c12881d002b589ffd39c7d3ceeaa7d61bf98946869b/entirius_django_communicator-0.5.0.tar.gz", hash = "sha256:0440659790df1cbf0f00ede63055a68d4622d0f45d8ad3f94adf446b42d9804f", size = 387625, upload-time = "2026-11-29T17:11:23.479Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/35/60/f8b127c819e696f7af28844340ca531c89c2af488c137305930ea8383739/entirius_django_communicator-0.5.0-py3-none-any.whl", hash = "sha256:7fa02489b6f76357f4db733f6ad90160753bce791610e609baa0aa759e0095d3", size = 238527, upload-time = "2026-11-29T17:11:22.327Z" },
 ]
 
 [[package]]
@@ -776,6 +780,9 @@ test = [
     { name = "pytest" },
     { name = "pytest-django" },
 ]
+todo = [
+    { name = "entirius-django-todo" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -788,14 +795,15 @@ requires-dist = [
     { name = "djangorestframework-simplejwt", specifier = ">=5.3" },
     { name = "drf-spectacular", specifier = ">=0.27" },
     { name = "entirius-django-agreements", specifier = ">=2.1.0" },
-    { name = "entirius-django-communicator", git = "https://github.com/entirius/entirius-django-communicator?branch=develop" },
+    { name = "entirius-django-communicator", specifier = ">=0.5.0" },
     { name = "entirius-django-contact-forms", marker = "extra == 'contact-forms'" },
     { name = "entirius-django-contact-forms", marker = "extra == 'test'" },
-    { name = "entirius-django-notifications", marker = "extra == 'notifications'", git = "https://github.com/entirius/entirius-django-notifications?branch=develop" },
-    { name = "entirius-django-notifications", marker = "extra == 'test'", git = "https://github.com/entirius/entirius-django-notifications?branch=develop" },
+    { name = "entirius-django-notifications", marker = "extra == 'notifications'", specifier = ">=0.3.0" },
+    { name = "entirius-django-notifications", marker = "extra == 'test'", specifier = ">=0.3.0" },
     { name = "entirius-django-regional", specifier = ">=2.0.1" },
     { name = "entirius-django-siteintel", specifier = ">=0.1.0" },
-    { name = "entirius-django-todo", marker = "extra == 'test'", git = "https://github.com/entirius/entirius-django-todo?branch=develop" },
+    { name = "entirius-django-todo", marker = "extra == 'test'", specifier = ">=0.1.0" },
+    { name = "entirius-django-todo", marker = "extra == 'todo'", specifier = ">=0.1.0" },
     { name = "entirius-django-utils", specifier = ">=2.3.0" },
     { name = "factory-boy", marker = "extra == 'test'" },
     { name = "openpyxl", specifier = ">=3.1" },
@@ -807,12 +815,12 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "tldextract", specifier = ">=5.3" },
 ]
-provides-extras = ["dev", "contact-forms", "notifications", "test"]
+provides-extras = ["dev", "contact-forms", "notifications", "todo", "test"]
 
 [[package]]
 name = "entirius-django-notifications"
 version = "0.3.0"
-source = { git = "https://github.com/entirius/entirius-django-notifications?branch=develop#d50b1eaf8e4128283adea74a55ddbb5d4b56c13b" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "celery" },
     { name = "django", version = "5.2.18", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -824,6 +832,10 @@ dependencies = [
     { name = "entirius-django-utils" },
     { name = "entirius-py-idx-normalizator" },
     { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/72/6c/2b36bcc9d19848fca61584117d92a70baa46603269a0ab9948ae996b1e0c/entirius_django_notifications-0.3.0.tar.gz", hash = "sha256:be641b9bbecb711ba648714bfd05f21a700dc275ac333349a4ba6d025f68b2f1", size = 99415, upload-time = "2026-11-29T17:10:11.835Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/91/4e/2d6c2724f4a8f28b619d0a6b3bc27eea502af983be18dbd81381a37f0a54/entirius_django_notifications-0.3.0-py3-none-any.whl", hash = "sha256:3cab88077ba4c35308674cd69c4998df060bcb942ed20aebd6c3585c237bdff1", size = 38353, upload-time = "2026-11-29T17:10:10.983Z" },
 ]
 
 [[package]]
@@ -867,7 +879,7 @@ wheels = [
 [[package]]
 name = "entirius-django-todo"
 version = "0.1.0"
-source = { git = "https://github.com/entirius/entirius-django-todo?branch=develop#c9a082f128d99f89674102d391e60ba7046476c4" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "celery" },
     { name = "celery-once" },
@@ -878,6 +890,10 @@ dependencies = [
     { name = "drf-spectacular" },
     { name = "entirius-django-utils" },
     { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d7/ba/89694a303d5e1e4176702cd337f0b2de1323c785bf21a958d9d27ee1c648/entirius_django_todo-0.1.0.tar.gz", hash = "sha256:448e13f4aae0c7be89c9d195510750e2814c59a960eb3e91d8bdbe2cc77b2f52", size = 99662, upload-time = "2026-11-29T17:30:58.998Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0b/b8/02f9f4b365943d32b4db5bd768ecebaa87736788aa03db032ce93a1c2310/entirius_django_todo-0.1.0-py3-none-any.whl", hash = "sha256:8c83e4e9cd3fb79c6ddb4b9af6d75b36fce620853b8ae61ea43f161c8fbda155", size = 30481, upload-time = "2026-11-29T17:30:58.051Z" },
 ]
 
 [[package]]
