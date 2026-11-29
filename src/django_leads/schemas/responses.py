@@ -419,7 +419,7 @@ class DraftResponse(BaseModel):
 
 
 class ChannelSettingsResponse(BaseModel):
-    idx: str = Field(description="Channel idx.", examples=["default-europe"])
+    idx: str = Field(description="Channel idx.", examples=["example-store"])
     name: str = Field(description="Channel name.", examples=["Default Europe"])
     default_currency: str | None = Field(description="ISO 4217 of new deals; null = none.", examples=["PLN"])
     resume_days: dict[str, int] = Field(
@@ -452,7 +452,7 @@ class DevRetryAnalysesResponse(BaseModel):
 
 class DevAnonymiseResponse(BaseModel):
     anonymised: dict[str, int] = Field(
-        description="Anonymised contacts per channel idx.", examples=[{"default-europe": 1}]
+        description="Anonymised contacts per channel idx.", examples=[{"example-store": 1}]
     )
 
 

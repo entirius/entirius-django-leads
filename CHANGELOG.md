@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The OpenAPI examples of channel identifiers read `example-store`, a neutral name.
+
 ## 0.5.0 — 2026-11-29
 
 - **Fix: a reversed date range is a 400.** `GET reports/funnel/` and `GET activities/` with `date_from` after `date_to`
