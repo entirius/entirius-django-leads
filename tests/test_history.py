@@ -112,3 +112,9 @@ def test_migration_17_reverses_with_settings_entries(channel):
     finally:
         MigrationExecutor(connection).migrate([("django_leads", latest)])
     assert not Activity.objects.filter(kind=ActivityKind.SETTINGS).exists()
+
+
+def test_history_reversed_range_is_a_400_naming_date_to(admin_api, company):
+    response = admin_api.get(api_url("activities/?date_from=2026-09-30&date_to=2026-09-01"))
+    assert response.status_code == 400
+    assert "date_to" in str(response.json())

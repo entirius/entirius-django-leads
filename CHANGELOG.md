@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fix: a reversed date range is a 400.** `GET reports/funnel/` and `GET activities/` with `date_from` after `date_to`
+  answered 200 with an empty window; both now answer the v2 400 with a field error on `date_to`. One day
+  (`date_from == date_to`) stays valid.
 - **Sender brand as a company attribute (U21).** Every draft and hand-written mail passes `mailbox_brand` next to
   `mailbox_user_id`, read from the company attribute `sender_brand` (setting `LEADS_SENDER_BRAND_ATTRIBUTE`); the
   channel defines it as a `select` whose option values are its mailbox brands (`acme`, `beta`), leads never creates it.

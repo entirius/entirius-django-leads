@@ -18,6 +18,7 @@ from pydantic import (
     EmailStr,
     Field,
     HttpUrl,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -233,6 +234,14 @@ class LeadTypeUpdateRequest(BaseModel):
     is_active: bool | None = Field(default=None, description="Offered, filtered on and guessed.")
 
 
+def date_to_not_before_from(value: date | None, info: ValidationInfo) -> date | None:
+    """Field validator of `date_to`: a range runs forward; one day (`date_from == date_to`) is valid."""
+    date_from = info.data.get("date_from")
+    if value is not None and date_from is not None and value < date_from:
+        raise ValueError("date_to must not be before date_from")
+    return value
+
+
 class ActivityListQuery(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -252,6 +261,8 @@ class ActivityListQuery(BaseModel):
     )
     date_from: date | None = Field(default=None, description="First day, included (server time zone).")
     date_to: date | None = Field(default=None, description="Last day, included (server time zone).")
+
+    _range_runs_forward = field_validator("date_to")(date_to_not_before_from)
 
     @property
     def kinds(self) -> list[str]:
@@ -477,6 +488,8 @@ class FunnelQuery(BaseModel):
     origin: str = Field(default="", max_length=64, description="Only companies of this origin; blank = all.")
     date_from: date | None = Field(default=None, description="First day (inclusive).", examples=["2026-11-01"])
     date_to: date | None = Field(default=None, description="Last day (inclusive).", examples=["2026-11-30"])
+
+    _range_runs_forward = field_validator("date_to")(date_to_not_before_from)
 
 
 class CommunicateRequest(BaseModel):

@@ -224,7 +224,7 @@ type through its `audience` (cascade in `concept.md` § Outreach).
 
 | Method | Path | Body / params | Success |
 |---|---|---|---|
-| GET | `<channel_idx>/activities/` | `company` (id), `actor` (a person of `activities/actors/`; `import:` = every import batch), `kind` (comma-separated), `date_from` / `date_to` (days, both included, server time zone), paging | 200 `ActivityListResponse` — the channel history: `id, company_id (null = about the channel), company_name, contact_id, deal_id, deal_title, kind, message, data, actor, created_at`, newest first; the CRM activities carry their parts in `data` (`concept.md` § Activity data) |
+| GET | `<channel_idx>/activities/` | `company` (id), `actor` (a person of `activities/actors/`; `import:` = every import batch), `kind` (comma-separated), `date_from` / `date_to` (days, both included, server time zone; `date_to` before `date_from` = 400), paging | 200 `ActivityListResponse` — the channel history: `id, company_id (null = about the channel), company_name, contact_id, deal_id, deal_title, kind, message, data, actor, created_at`, newest first; the CRM activities carry their parts in `data` (`concept.md` § Activity data) |
 | GET | `<channel_idx>/imports/` | paging | 200 `ImportBatchListResponse`, newest first, without `report` |
 | POST | `<channel_idx>/imports/preview/` | `multipart/form-data` `file` (`.csv` or `.xlsx`, ≤ 20 MB); `mapping` (optional, JSON `{column: field \| "ignore"}`: the user's choices, the other columns get the proposal) | 200 `ImportPreviewResponse` — nothing is stored |
 | POST | `<channel_idx>/imports/` | `multipart/form-data` field `file`: CSV or `.xlsx`, ≤ 20 MB; `run_rules` (`true` / `false`, default `false`); `owner_id` (optional); `mapping` (optional: JSON `{column: field \| "ignore"}`, columns left out are ignored; absent = the exact-name import; `auto` is refused) | 202 `ImportBatchResponse` (`pending`); the run is queued after commit |
@@ -261,7 +261,7 @@ proposal is made: `operations.md` § Column mapping.
 
 | Method | Path | Params | Success |
 |---|---|---|---|
-| GET | `<channel_idx>/reports/funnel/` | `origin` (exact), `date_from`, `date_to` (`YYYY-MM-DD`, inclusive) | 200 `FunnelResponse` |
+| GET | `<channel_idx>/reports/funnel/` | `origin` (exact), `date_from`, `date_to` (`YYYY-MM-DD`, inclusive; `date_to` before `date_from` = 400) | 200 `FunnelResponse` |
 
 `FunnelResponse` (area `leads.companies`), aggregated from `stage` activities in five queries: `transitions:
 [{from_stage, to_stage, count, mean_seconds}]` (moves in the period, mean time in the source stage — from the
