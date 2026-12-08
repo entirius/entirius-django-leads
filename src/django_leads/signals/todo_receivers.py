@@ -54,11 +54,12 @@ def record_closed(task) -> None:
     if task.status != Status.DONE:
         cancelled = {"event": "task_cancelled", **({"reason": task.outcome} if task.outcome else {})}
         record_task(task, f"cancelled: {task.title}", task.done_by, cancelled)
-    elif task.outcome:
-        done = {"event": "task_done", "outcome": task.outcome}
-        record_task(task, f"done: {task.title} — {task.outcome}", task.done_by, done)
     else:
-        record_task(task, f"done: {task.title}", task.done_by, {"event": "task_done"})
+        result = getattr(task, "result", "")  # django_todo 0.2.0: the call result of a phone task
+        done = {"event": "task_done", **({"outcome": task.outcome} if task.outcome else {})}
+        done |= {"result": result} if result else {}
+        text = f"done: {task.title} — {task.outcome}" if task.outcome else f"done: {task.title}"
+        record_task(task, text, task.done_by, done)
     if task.status == Status.DONE:
         count_call_as_contact(task)
 

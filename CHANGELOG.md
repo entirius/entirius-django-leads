@@ -139,7 +139,8 @@
 
 - **A logged call counts as contact.** A phone task closed done (any result) on a company still in the channel's
   lowest open stage moves it where a first sent mail moves it: the `first_sent` row of the event → stage map, with
-  its stage timeline entry (no row, no move). Other stages are left alone.
+  its stage timeline entry (no row, no move). Other stages are left alone. The `task_done` timeline entry carries the call
+  `result` (django_todo 0.2.0).
 - **Reject reasons on the timeline.** communicator's `message_skipped` carries the reviewer's `reason` code and
   `note`; each rejected draft leaves an Activity `skipped` `draft rejected: <reason>` with `{message_id, reason, note}`.
 

@@ -225,6 +225,18 @@ def test_a_person_s_task_shows_when_created_and_closed(shop, piotr, django_captu
 
 
 @needs_todo
+def test_a_call_result_reaches_the_timeline(shop, piotr, django_capture_on_commit_callbacks):
+    from django_todo.services import task_service
+
+    with django_capture_on_commit_callbacks(execute=True):
+        task = manual_task(shop, piotr)
+    with django_capture_on_commit_callbacks(execute=True):
+        task_service.close(task, outcome="", actor="seller", result="not_answered")
+    closed = shop.activities.filter(kind=ActivityKind.TASK).order_by("pk").last()
+    assert (closed.message, closed.data["result"]) == ("done: Call back", "not_answered")
+
+
+@needs_todo
 def test_a_cancelled_task_shows_in_the_timeline(shop, django_capture_on_commit_callbacks):
     from django_todo.services import task_service
 
