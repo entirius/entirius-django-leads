@@ -14,6 +14,7 @@ from django_leads.api.admin.views import company_views as company
 from django_leads.api.admin.views import contact_views as contact
 from django_leads.api.admin.views import deal_stage_views as deal_stage
 from django_leads.api.admin.views import deal_views as deal
+from django_leads.api.admin.views import draft_views as draft
 from django_leads.api.admin.views import import_views as imports
 from django_leads.api.admin.views import lead_type_views as lead_type
 from django_leads.api.admin.views import owner_views as owner
@@ -28,16 +29,28 @@ from django_leads.api.admin.views import test_views as dev
 urlpatterns = [
     path("companies/", company.CompanyListView.as_view(), name="admin-leads-companies"),
     path("companies/assign/", owner.OwnerAssignView.as_view(), name="admin-leads-companies-assign"),
+    path("drafts/waiting/", draft.DraftWaitingView.as_view(), name="admin-leads-drafts-waiting"),
+    path("companies/sample/", company.CompanySampleView.as_view(), name="admin-leads-companies-sample"),
     path(
         "companies/bulk-attribute/",
         company.CompanyAttributeBulkView.as_view(),
         name="admin-leads-companies-bulk-attribute",
+    ),
+    path(
+        "companies/bulk-contact-mode/",
+        company.CompanyContactModeBulkView.as_view(),
+        name="admin-leads-companies-bulk-contact-mode",
     ),
     path("companies/<int:pk>/", company.CompanyDetailView.as_view(), name="admin-leads-company"),
     path("companies/<int:pk>/transition/", company.CompanyTransitionView.as_view(), name="admin-leads-transition"),
     path("companies/<int:pk>/score/", scoring.CompanyScoreView.as_view(), name="admin-leads-company-score"),
     path("companies/<int:pk>/communicate/", action.CompanyCommunicateView.as_view(), name="admin-leads-communicate"),
     path("companies/<int:pk>/compose/", action.CompanyComposeView.as_view(), name="admin-leads-compose"),
+    path(
+        "companies/<int:pk>/draft-preview/",
+        action.CompanyDraftPreviewView.as_view(),
+        name="admin-leads-draft-preview",
+    ),
     path(
         "companies/<int:pk>/request-audit/", action.CompanyRequestAuditView.as_view(), name="admin-leads-request-audit"
     ),
@@ -81,8 +94,11 @@ urlpatterns = [
     path("imports/preview/", imports.ImportPreviewView.as_view(), name="admin-leads-imports-preview"),
     path("imports/<int:pk>/", imports.ImportDetailView.as_view(), name="admin-leads-import"),
     path("reports/funnel/", report.FunnelView.as_view(), name="admin-leads-report-funnel"),
+    path("reports/team-activity/", report.TeamActivityView.as_view(), name="admin-leads-report-team-activity"),
+    path("retention/next-batch/", report.RetentionNextBatchView.as_view(), name="admin-leads-retention-next-batch"),
     path("rules/", rule.RuleListView.as_view(), name="admin-leads-rules"),
     path("rules/<int:pk>/", rule.RuleDetailView.as_view(), name="admin-leads-rule"),
+    path("rules/<int:pk>/results/", rule.RuleResultsView.as_view(), name="admin-leads-rule-results"),
     path("rule-runs/", rule.RuleRunListView.as_view(), name="admin-leads-rule-runs"),
     path("analysis-profiles/", profile.AnalysisProfileListView.as_view(), name="admin-leads-analysis-profiles"),
     path(

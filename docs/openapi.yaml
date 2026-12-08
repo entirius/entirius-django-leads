@@ -586,10 +586,25 @@ paths:
           type: string
         required: true
       - in: query
+        name: contact_mode
+        schema:
+          type: string
+        description: phone, ai or personal; comma-separated for any of several.
+      - in: query
         name: do_not_contact
         schema:
           type: boolean
         description: do_not_contact flag.
+      - in: query
+        name: draft_waiting
+        schema:
+          type: boolean
+        description: A rule draft waits for the daily draft quota (true) or none does (false).
+      - in: query
+        name: has_phone
+        schema:
+          type: boolean
+        description: At least one contact with a phone (true) or none (false).
       - in: query
         name: has_reply
         schema:
@@ -624,6 +639,12 @@ paths:
         schema:
           type: integer
       - in: query
+        name: retention_due
+        schema:
+          type: boolean
+        description: Has contacts the next retention batch would anonymise (true) or none (false); activity on a company takes
+          it off.
+      - in: query
         name: search
         schema:
           type: string
@@ -633,6 +654,11 @@ paths:
         schema:
           type: string
         description: Score segment S1 … S4.
+      - in: query
+        name: selection_token
+        schema:
+          type: boolean
+        description: true = also `selection_token`, the fingerprint of every matching company (for a bulk action's `expected_token`).
       - in: query
         name: sort
         schema:
@@ -665,7 +691,8 @@ paths:
     post:
       operationId: api_leads_v2_admin_companies_create
       description: The domain is stored registrable; an existing domain in the channel is a 409. Without `owner_id` the requesting
-        user owns the company when they can own companies.
+        user owns the company when they can own companies. `contact_mode` defaults to personal; ai starts the handover (the
+        `contact_mode_ai` rules).
       summary: Create a company by hand
       parameters:
       - in: path
@@ -744,7 +771,8 @@ paths:
       operationId: api_leads_v2_admin_companies_partial_update
       description: Stage, domain, hooks, score and customer link are not editable here; `attributes` is merged (null removes
         a key); `owner_id` sets the owner (null clears it). Turning do_not_contact on suppresses the company's domain in communicator;
-        turning it off removes that suppression.
+        turning it off removes that suppression. `contact_mode` to ai starts the handover; away from ai stops the company's
+        sequences and withdraws its unsent automated drafts.
       summary: Update editable company fields
       parameters:
       - in: path
@@ -1012,6 +1040,66 @@ paths:
           description: No response body
         '404':
           description: No response body
+  /api/leads/v2/admin/{channel_idx}/companies/{id}/draft-preview/:
+    post:
+      operationId: api_leads_v2_admin_companies_draft_preview_create
+      description: 'The prompt workbench: the template (`template_id`, or `template_key` resolved like a real draft) rendered
+        from the same context a real draft gets (company fields, hooks, attributes, the recipient''s names and attributes),
+        on the unsaved `version` when given. Nothing is saved: no message, no version, no Activity; works in every contact
+        mode. 400: `contact_id` (no contact with an e-mail), `template_id` / `template_key` (unknown), `version.<field>` (content
+        saving would refuse), `context` (names the missing placeholders). 409 `communicator_channel_missing`. Toolbox errors
+        keep their v2 status and code (402, 502, 503 `AI_TOOLBOX_DISABLED`, 504); 502 `schema_invalid` for model output of
+        the wrong shape.'
+      summary: Preview a draft for the company without saving anything
+      parameters:
+      - in: path
+        name: channel_idx
+        schema:
+          type: string
+        required: true
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Leads Companies
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftPreviewRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/DraftPreviewRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DraftPreviewRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyDraftPreviewResponse'
+          description: ''
+        '400':
+          description: No response body
+        '401':
+          description: No response body
+        '403':
+          description: No response body
+        '404':
+          description: No response body
+        '402':
+          description: No response body
+        '409':
+          description: No response body
+        '502':
+          description: No response body
+        '503':
+          description: No response body
   /api/leads/v2/admin/{channel_idx}/companies/{id}/request-audit/:
     post:
       operationId: api_leads_v2_admin_companies_request_audit_create
@@ -1133,7 +1221,12 @@ paths:
   /api/leads/v2/admin/{channel_idx}/companies/assign/:
     post:
       operationId: api_leads_v2_admin_companies_assign_create
-      description: At most 200 companies, every one of the channel; each change is a timeline note.
+      description: 'Each change is a timeline note. Companies by `company_ids` (at most 200, every one of the channel), or
+        by `filter` (the parameters of `GET companies/`, at most 5000) with `expected_count`, the count the list showed: another
+        count now is a 409 `count_changed` and nothing changes; optionally `expected_token`, the `selection_token` of the
+        list (`GET companies/?…&selection_token=1`): other companies now is a 409 `selection_changed`. By filter the work
+        runs in chunks of 200, each its own transaction; a chunk failing after another committed does not stop the rest: its
+        ids are in `failed`. `skipped` counts the selected companies that did not change (`failed` not included).'
       summary: Set or clear the owner of many companies
       parameters:
       - in: path
@@ -1172,13 +1265,19 @@ paths:
           description: No response body
         '404':
           description: No response body
+        '409':
+          description: No response body
   /api/leads/v2/admin/{channel_idx}/companies/bulk-attribute/:
     post:
       operationId: api_leads_v2_admin_companies_bulk_attribute_create
-      description: At most 200 companies, every one of the channel; `key` must be
-        an active company attribute and `value` is cleaned by its kind (null or blank
-        clears the key; a required key cannot be cleared). `updated` counts the companies
-        whose value changed.
+      description: '`key` must be an active company attribute and `value` is cleaned by its kind (null or blank clears the
+        key; a required key cannot be cleared). `updated` counts the companies whose value changed. Companies by `company_ids`
+        (at most 200, every one of the channel), or by `filter` (the parameters of `GET companies/`, at most 5000) with `expected_count`,
+        the count the list showed: another count now is a 409 `count_changed` and nothing changes; optionally `expected_token`,
+        the `selection_token` of the list (`GET companies/?…&selection_token=1`): other companies now is a 409 `selection_changed`.
+        By filter the work runs in chunks of 200, each its own transaction; a chunk failing after another committed does not
+        stop the rest: its ids are in `failed`. `skipped` counts the selected companies that did not change (`failed` not
+        included).'
       summary: Set or clear one attribute of many companies
       parameters:
       - in: path
@@ -1208,6 +1307,171 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CompanyAttributeBulkResponse'
+          description: ''
+        '400':
+          description: No response body
+        '401':
+          description: No response body
+        '403':
+          description: No response body
+        '404':
+          description: No response body
+        '409':
+          description: No response body
+  /api/leads/v2/admin/{channel_idx}/companies/bulk-contact-mode/:
+    post:
+      operationId: api_leads_v2_admin_companies_bulk_contact_mode_create
+      description: 'Each change is a timeline note with the effects of a single change (to ai: the handover; away from ai:
+        sequences stopped, unsent automated drafts withdrawn). `updated` counts the companies whose mode changed. Companies
+        by `company_ids` (at most 200, every one of the channel), or by `filter` (the parameters of `GET companies/`, at most
+        5000) with `expected_count`, the count the list showed: another count now is a 409 `count_changed` and nothing changes;
+        optionally `expected_token`, the `selection_token` of the list (`GET companies/?…&selection_token=1`): other companies
+        now is a 409 `selection_changed`. By filter the work runs in chunks of 200, each its own transaction; a chunk failing
+        after another committed does not stop the rest: its ids are in `failed`. `skipped` counts the selected companies that
+        did not change (`failed` not included).'
+      summary: Set the contact mode of many companies
+      parameters:
+      - in: path
+        name: channel_idx
+        schema:
+          type: string
+        required: true
+      tags:
+      - Leads Companies
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompanyContactModeBulkRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CompanyContactModeBulkRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CompanyContactModeBulkRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyContactModeBulkResponse'
+          description: ''
+        '400':
+          description: No response body
+        '401':
+          description: No response body
+        '403':
+          description: No response body
+        '404':
+          description: No response body
+        '409':
+          description: No response body
+  /api/leads/v2/admin/{channel_idx}/companies/sample/:
+    get:
+      operationId: leads_companies_sample
+      description: 'For the prompt workbench: `n` (1-5, default 3) companies at random among those the list filters select
+        (the list''s parameters; sort and paging are ignored). Fewer when fewer match.'
+      summary: Companies drawn at random within the list filters
+      parameters:
+      - in: query
+        name: attr.<key>
+        schema:
+          type: string
+        description: Exact value of an active company attribute with show_in_list (select, bool or text).
+      - in: path
+        name: channel_idx
+        schema:
+          type: string
+        required: true
+      - in: query
+        name: contact_mode
+        schema:
+          type: string
+        description: phone, ai or personal; comma-separated for any of several.
+      - in: query
+        name: do_not_contact
+        schema:
+          type: boolean
+        description: do_not_contact flag.
+      - in: query
+        name: draft_waiting
+        schema:
+          type: boolean
+        description: A rule draft waits for the daily draft quota (true) or none does (false).
+      - in: query
+        name: has_phone
+        schema:
+          type: boolean
+        description: At least one contact with a phone (true) or none (false).
+      - in: query
+        name: has_reply
+        schema:
+          type: boolean
+        description: At least one reply activity (true) or none (false).
+      - in: query
+        name: lead_type
+        schema:
+          type: string
+        description: Lead type code of the channel, or UNKNOWN.
+      - in: query
+        name: mine_first
+        schema:
+          type: boolean
+        description: true = the caller's companies first, `sort` orders within each part (no effect without a user).
+      - in: query
+        name: n
+        schema:
+          type: integer
+        description: How many, 1-5 (default 3).
+      - in: query
+        name: origin
+        schema:
+          type: string
+        description: Exact origin.
+      - in: query
+        name: owner
+        schema:
+          type: string
+        description: me = the caller's companies, none = without an owner, a user id; blank = any.
+      - in: query
+        name: retention_due
+        schema:
+          type: boolean
+        description: Has contacts the next retention batch would anonymise (true) or none (false); activity on a company takes
+          it off.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Substring of name or domain.
+      - in: query
+        name: segment
+        schema:
+          type: string
+        description: Score segment S1 … S4.
+      - in: query
+        name: sort
+        schema:
+          type: string
+        description: name, domain, stage_entered_at, last_activity_at, score_points, owner__username; `-` prefix.
+      - in: query
+        name: stage
+        schema:
+          type: string
+        description: Stage key.
+      tags:
+      - Leads Companies
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanySampleResponse'
           description: ''
         '400':
           description: No response body
@@ -1339,7 +1603,8 @@ paths:
           description: No response body
     patch:
       operationId: api_leads_v2_admin_contacts_partial_update
-      description: '`email` only while the contact has none (400 once set, 409 when the company already has it or the address was erased: `contact_exists`, `address_erased`).'
+      description: '`email` only while the contact has none (400 once set, 409 when the company already has it or the address
+        was erased: `contact_exists`, `address_erased`).'
       summary: Update editable contact fields
       parameters:
       - in: path
@@ -2045,6 +2310,38 @@ paths:
           description: No response body
         '404':
           description: No response body
+  /api/leads/v2/admin/{channel_idx}/drafts/waiting/:
+    get:
+      operationId: leads_drafts_waiting
+      description: '`waiting` counts the companies whose rule draft waits because the channel used up its daily draft quota;
+        they are drafted hourly while room remains, best score first, then the oldest wait. `quota` is communicator''s status
+        of today (null without a communicator channel). The list filter `draft_waiting=true` on `companies/` lists them.'
+      summary: Companies waiting for the daily draft quota, and today's quota
+      parameters:
+      - in: path
+        name: channel_idx
+        schema:
+          type: string
+        required: true
+      tags:
+      - Leads Companies
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DraftWaitingResponse'
+          description: ''
+        '400':
+          description: No response body
+        '401':
+          description: No response body
+        '403':
+          description: No response body
+        '404':
+          description: No response body
   /api/leads/v2/admin/{channel_idx}/fields/:
     get:
       operationId: leads_fields_list
@@ -2149,8 +2446,16 @@ paths:
                   description: Owner of created companies and of matched ones without an owner; absent = none.
                 mapping:
                   type: string
-                  description: 'JSON object {"<file column>": "<field key>" | "ignore"} (columns left out are ignored);
-                    absent = the exact-name import.'
+                  description: 'JSON object {"<file column>": "<field key>" | "ignore"} (columns left out are ignored); absent
+                    = the exact-name import.'
+                contact_mode:
+                  type: string
+                  enum:
+                  - phone
+                  - ai
+                  - personal
+                  default: personal
+                  description: Contact mode of created companies; matched companies keep theirs.
               required:
               - file
       security:
@@ -2657,6 +2962,82 @@ paths:
           description: No response body
         '404':
           description: No response body
+  /api/leads/v2/admin/{channel_idx}/reports/team-activity/:
+    get:
+      operationId: leads_reports_team_activity
+      description: Days in the channel timezone, at most 92. Calls are phone tasks done with an outcome (the card's Log call),
+        `tasks_done` the other tasks done, `meetings` the meeting tasks created, `handovers_ai` the switches of a company
+        to contact mode ai, `drafts_*` communicator's review of outbound drafts. A day with nothing has no row; `totals` sums
+        each person's range.
+      summary: 'What each person did per day: calls, tasks, meetings, handovers to AI, draft reviews'
+      parameters:
+      - in: path
+        name: channel_idx
+        schema:
+          type: string
+        required: true
+      - in: query
+        name: date_from
+        schema:
+          type: string
+        description: First day (YYYY-MM-DD).
+        required: true
+      - in: query
+        name: date_to
+        schema:
+          type: string
+        description: Last day (YYYY-MM-DD), inclusive.
+        required: true
+      tags:
+      - Leads Reports
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamActivityResponse'
+          description: ''
+        '400':
+          description: No response body
+        '401':
+          description: No response body
+        '403':
+          description: No response body
+        '404':
+          description: No response body
+  /api/leads/v2/admin/{channel_idx}/retention/next-batch/:
+    get:
+      operationId: leads_retention_next_batch
+      description: 'A dry run, nothing changes. Counted as the data stands now: activity on a company before the batch takes
+        its contacts off (the company list filter `retention_due=true` shows the companies).'
+      summary: 'The next retention batch: its day and how many contacts and companies it would anonymise'
+      parameters:
+      - in: path
+        name: channel_idx
+        schema:
+          type: string
+        required: true
+      tags:
+      - Leads Reports
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionNextBatchResponse'
+          description: ''
+        '400':
+          description: No response body
+        '401':
+          description: No response body
+        '403':
+          description: No response body
+        '404':
+          description: No response body
   /api/leads/v2/admin/{channel_idx}/rule-runs/:
     get:
       operationId: leads_rule_runs_list
@@ -2867,6 +3248,53 @@ paths:
       responses:
         '204':
           description: No response body
+        '400':
+          description: No response body
+        '401':
+          description: No response body
+        '403':
+          description: No response body
+        '404':
+          description: No response body
+  /api/leads/v2/admin/{channel_idx}/rules/{id}/results/:
+    get:
+      operationId: leads_rule_results
+      description: 'Per arm (current arms in rule order, then removed arms that were drawn): weight, draws and first drafts
+        by draw day, and communicator''s results per template version of the threads the arm''s drafts opened (sent and replies
+        by send day, rejections by review day). A rule without A/B has one arm. 400 when date_from is after date_to.'
+      summary: Results of a rule per A/B arm
+      parameters:
+      - in: path
+        name: channel_idx
+        schema:
+          type: string
+        required: true
+      - in: query
+        name: date_from
+        schema:
+          type: string
+        description: First day, YYYY-MM-DD (inclusive).
+      - in: query
+        name: date_to
+        schema:
+          type: string
+        description: Last day, YYYY-MM-DD (inclusive).
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Leads Rules
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleResultsResponse'
+          description: ''
         '400':
           description: No response body
         '401':
@@ -3347,8 +3775,9 @@ paths:
   /api/leads/v2/admin/{channel_idx}/test/anonymise-now/:
     post:
       operationId: api_leads_v2_admin_test_anonymise_now_create
-      description: Every channel, in this process; `as_of` moves the clock the retention cutoff is computed from.
-      summary: Run the daily retention task now (development only)
+      description: Every channel, in this process, without waiting for a quarterly batch; `as_of` moves the clock the retention
+        cutoff is computed from.
+      summary: Anonymise idle contacts now, whatever the cadence (development only)
       parameters:
       - in: path
         name: channel_idx
@@ -3458,8 +3887,16 @@ paths:
                   description: Owner of created companies and of matched ones without an owner; absent = none.
                 mapping:
                   type: string
-                  description: 'JSON object {"<file column>": "<field key>" | "ignore"} (columns left out are ignored);
-                    absent = the exact-name import.'
+                  description: 'JSON object {"<file column>": "<field key>" | "ignore"} (columns left out are ignored); absent
+                    = the exact-name import.'
+                contact_mode:
+                  type: string
+                  enum:
+                  - phone
+                  - ai
+                  - personal
+                  default: personal
+                  description: Contact mode of created companies; matched companies keep theirs.
               required:
               - file
       security:
@@ -3805,6 +4242,14 @@ components:
           - true
           title: Is Active
           type: boolean
+        fills_attributes:
+          description: Company attribute keys the analysis may fill.
+          examples:
+          - - shop_speed
+          items:
+            type: string
+          title: Fills Attributes
+          type: array
       required:
       - id
       - key
@@ -3812,6 +4257,7 @@ components:
       - prompt_text
       - json_schema
       - is_active
+      - fills_attributes
       title: AnalysisProfileDetailResponse
       type: object
     AnalysisProfileListResponse:
@@ -3859,6 +4305,18 @@ components:
           description: Used by the analysis.
           title: Is Active
           type: boolean
+        fills_attributes:
+          description: Keys of active company attributes the analysis may fill from its `attributes` answer (a person's value
+            is never overwritten).
+          examples:
+          - - shop_speed
+          items:
+            maxLength: 48
+            pattern: ^[a-z][a-z0-9_]*$
+            type: string
+          maxItems: 50
+          title: Fills Attributes
+          type: array
       required:
       - key
       - prompt_text
@@ -3891,11 +4349,20 @@ components:
           - true
           title: Is Active
           type: boolean
+        fills_attributes:
+          description: Company attribute keys the analysis may fill.
+          examples:
+          - - shop_speed
+          items:
+            type: string
+          title: Fills Attributes
+          type: array
       required:
       - id
       - key
       - model
       - is_active
+      - fills_attributes
       title: AnalysisProfileResponse
       type: object
     AttributeDefinitionListResponse:
@@ -4120,7 +4587,7 @@ components:
         idx:
           description: Channel idx.
           examples:
-          - default-europe
+          - example-store
           title: Idx
           type: string
         name:
@@ -4213,15 +4680,49 @@ components:
       additionalProperties: false
       properties:
         company_ids:
-          description: Companies of the channel, at most 200.
+          anyOf:
+          - items:
+              type: integer
+            maxItems: 200
+            minItems: 1
+            type: array
+          - type: 'null'
+          default: null
+          description: Companies of the channel, at most 200; or `filter`.
           examples:
           - - 1
-          items:
-            type: integer
-          maxItems: 200
-          minItems: 1
           title: Company Ids
-          type: array
+        filter:
+          anyOf:
+          - $ref: '#/components/schemas/CompanyFilter'
+          - type: 'null'
+          default: null
+          description: The company list's filter parameters (`GET companies/`); at most 5000 companies.
+          examples:
+          - attr.shop_engine: magento
+            contact_mode: phone
+            owner: none
+        expected_count:
+          anyOf:
+          - maximum: 5000
+            minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          description: 'With `filter`: the number of companies the list showed (its `count`).'
+          examples:
+          - 340
+          title: Expected Count
+        expected_token:
+          anyOf:
+          - pattern: ^[0-9a-f]{32}$
+            type: string
+          - type: 'null'
+          default: null
+          description: 'Optional, with `filter`: the list''s `selection_token`; other companies now is a 409.'
+          examples:
+          - 9f86d081884c7d659a2feaa0c55ad015
+          title: Expected Token
         key:
           description: Active company attribute.
           examples:
@@ -4231,13 +4732,11 @@ components:
           title: Key
           type: string
         value:
-          description: Value cleaned by the attribute's kind; null or blank clears
-            the key.
+          description: Value cleaned by the attribute's kind; null or blank clears the key.
           examples:
           - acme
           title: Value
       required:
-      - company_ids
       - key
       - value
       title: CompanyAttributeBulkRequest
@@ -4250,9 +4749,107 @@ components:
           - 3
           title: Updated
           type: integer
+        skipped:
+          description: Selected companies that did not change (already so, or deleted meanwhile).
+          examples:
+          - 1
+          title: Skipped
+          type: integer
+        failed:
+          description: 'By filter: ids of a chunk that failed after an earlier one committed (not changed; try again).'
+          examples:
+          - []
+          items:
+            type: integer
+          title: Failed
+          type: array
       required:
       - updated
+      - skipped
       title: CompanyAttributeBulkResponse
+      type: object
+    CompanyContactModeBulkRequest:
+      additionalProperties: false
+      properties:
+        company_ids:
+          anyOf:
+          - items:
+              type: integer
+            maxItems: 200
+            minItems: 1
+            type: array
+          - type: 'null'
+          default: null
+          description: Companies of the channel, at most 200; or `filter`.
+          examples:
+          - - 1
+          title: Company Ids
+        filter:
+          anyOf:
+          - $ref: '#/components/schemas/CompanyFilter'
+          - type: 'null'
+          default: null
+          description: The company list's filter parameters (`GET companies/`); at most 5000 companies.
+          examples:
+          - attr.shop_engine: magento
+            contact_mode: phone
+            owner: none
+        expected_count:
+          anyOf:
+          - maximum: 5000
+            minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          description: 'With `filter`: the number of companies the list showed (its `count`).'
+          examples:
+          - 340
+          title: Expected Count
+        expected_token:
+          anyOf:
+          - pattern: ^[0-9a-f]{32}$
+            type: string
+          - type: 'null'
+          default: null
+          description: 'Optional, with `filter`: the list''s `selection_token`; other companies now is a 409.'
+          examples:
+          - 9f86d081884c7d659a2feaa0c55ad015
+          title: Expected Token
+        contact_mode:
+          $ref: '#/components/schemas/ContactMode'
+          description: 'Who works the company: phone, ai (automation acts only on these) or personal.'
+          examples:
+          - ai
+      required:
+      - contact_mode
+      title: CompanyContactModeBulkRequest
+      type: object
+    CompanyContactModeBulkResponse:
+      properties:
+        updated:
+          description: Companies whose contact mode changed.
+          examples:
+          - 3
+          title: Updated
+          type: integer
+        skipped:
+          description: Selected companies that did not change (already so, or deleted meanwhile).
+          examples:
+          - 1
+          title: Skipped
+          type: integer
+        failed:
+          description: 'By filter: ids of a chunk that failed after an earlier one committed (not changed; try again).'
+          examples:
+          - []
+          items:
+            type: integer
+          title: Failed
+          type: array
+      required:
+      - updated
+      - skipped
+      title: CompanyContactModeBulkResponse
       type: object
     CompanyCreateRequest:
       additionalProperties: false
@@ -4307,6 +4904,10 @@ components:
           default: null
           description: Owner (an assignable user); absent = the requesting user, null = no owner.
           title: Owner Id
+        contact_mode:
+          $ref: '#/components/schemas/ContactMode'
+          default: personal
+          description: 'Who works the company: phone, ai (automation acts only on these) or personal.'
       required:
       - domain
       title: CompanyCreateRequest
@@ -4432,6 +5033,14 @@ components:
           - size: micro
           title: Attributes
           type: object
+        attribute_sources:
+          additionalProperties:
+            type: string
+          description: '{key: "audit"} for an attribute the audit analysis filled; a key absent = a person''s value.'
+          examples:
+          - shop_speed: audit
+          title: Attribute Sources
+          type: object
         score_points:
           anyOf:
           - type: integer
@@ -4462,9 +5071,36 @@ components:
           description: Owner; null = none.
           examples:
           - null
+        contact_mode:
+          description: 'Who works the company: phone, ai (automation acts only on these) or personal.'
+          examples:
+          - ai
+          title: Contact Mode
+          type: string
+        contact_mode_changed_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          description: Last change of the contact mode; null = never changed.
+          examples:
+          - null
+          title: Contact Mode Changed At
+        phone:
+          description: 'A phone to call: the primary contact''s, else the oldest contact''s with one; empty = none.'
+          examples:
+          - +48 600 000 000
+          title: Phone
+          type: string
         deals:
           $ref: '#/components/schemas/DealCounts'
           description: Deals of the company per stage kind.
+        rule_draws:
+          description: The A/B arm each communicate rule drew for the company (once per rule).
+          items:
+            $ref: '#/components/schemas/RuleDrawResponse'
+          title: Rule Draws
+          type: array
         contacts:
           description: Contacts of the company.
           items:
@@ -4504,14 +5140,210 @@ components:
       - last_activity_at
       - origin
       - attributes
+      - attribute_sources
       - score_points
       - score_segment
       - scored_at
       - owner
+      - contact_mode
+      - contact_mode_changed_at
+      - phone
       - deals
       - contacts
       - activities
       title: CompanyDetailResponse
+      type: object
+    CompanyDraftPreviewResponse:
+      properties:
+        company_id:
+          description: Company of the preview.
+          examples:
+          - 100
+          title: Company Id
+          type: integer
+        contact_id:
+          description: Recipient whose values were used.
+          examples:
+          - 102
+          title: Contact Id
+          type: integer
+        template_id:
+          description: Communicator template previewed.
+          examples:
+          - 7
+          title: Template Id
+          type: integer
+        subject:
+          description: Generated or rendered subject.
+          examples:
+          - Quick question
+          title: Subject
+          type: string
+        body_text:
+          description: Generated or rendered body.
+          examples:
+          - Hello, ...
+          title: Body Text
+          type: string
+        rendered_prompt:
+          description: Prompt sent (ai_prompt); empty for static.
+          examples:
+          - ''
+          title: Rendered Prompt
+          type: string
+        model:
+          description: Model used; empty for static.
+          examples:
+          - fake-chat
+          title: Model
+          type: string
+        usage:
+          additionalProperties: true
+          description: Usage as the toolbox reports it (input_tokens, output_tokens, cost); {} for static.
+          examples:
+          - cost: '0.000220'
+            input_tokens: 120
+            output_tokens: 80
+          title: Usage
+          type: object
+        cost:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Cost of the call (decimal string, toolbox currency); null for static or when not reported.
+          examples:
+          - '0.000220'
+          title: Cost
+      required:
+      - company_id
+      - contact_id
+      - template_id
+      - subject
+      - body_text
+      - rendered_prompt
+      - model
+      - usage
+      - cost
+      title: CompanyDraftPreviewResponse
+      type: object
+    CompanyFilter:
+      additionalProperties: false
+      description: 'The company list''s filter parameters as one object — query-string values or JSON types; `attr.<key>`
+        keys are
+
+        the attribute filters, null values and the paging keys are ignored, any other unknown key is a 400 (a typo must
+
+        never widen a bulk action). Sort and `mine_first` are accepted and do not matter.'
+      properties:
+        stage:
+          default: ''
+          description: Stage key filter.
+          examples:
+          - new
+          maxLength: 64
+          title: Stage
+          type: string
+        search:
+          default: ''
+          description: Substring of name or domain.
+          examples:
+          - shop
+          maxLength: 253
+          title: Search
+          type: string
+        sort:
+          default: name
+          description: name, domain, stage_entered_at, last_activity_at, score_points or owner__username; `-` for descending.
+          title: Sort
+          type: string
+        lead_type:
+          default: ''
+          description: Lead type code filter (an active lead type of the channel, or UNKNOWN); blank = any.
+          examples:
+          - RETAILER
+          maxLength: 32
+          pattern: ^[A-Z0-9_]*$
+          title: Lead Type
+          type: string
+        do_not_contact:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          description: do_not_contact flag filter.
+          title: Do Not Contact
+        has_reply:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          description: At least one reply activity (true) or none (false).
+          title: Has Reply
+        origin:
+          default: ''
+          description: Exact origin filter; blank = any.
+          examples:
+          - fair
+          maxLength: 64
+          title: Origin
+          type: string
+        segment:
+          anyOf:
+          - $ref: '#/components/schemas/ScoreSegment'
+          - type: 'null'
+          default: null
+          description: Score segment filter (S1 best … S4).
+        owner:
+          default: ''
+          description: me = the caller's companies, none = without an owner, a user id; blank = any.
+          examples:
+          - me
+          pattern: ^(me|none|[0-9]{1,9})?$
+          title: Owner
+          type: string
+        mine_first:
+          default: false
+          description: The caller's own companies first, then the rest; `sort` orders within each part.
+          title: Mine First
+          type: boolean
+        contact_mode:
+          description: Contact modes, comma-separated (any of them); blank = any.
+          examples:
+          - ai
+          items:
+            $ref: '#/components/schemas/ContactMode'
+          title: Contact Mode
+          type: array
+        has_phone:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          description: At least one contact with a phone (true) or none.
+          title: Has Phone
+        draft_waiting:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          description: A rule draft waits for the daily draft quota (true) or none does (false).
+          title: Draft Waiting
+        retention_due:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          description: Has contacts the next retention batch would anonymise (true) or none (false), as the data stands.
+          title: Retention Due
+        attributes:
+          additionalProperties:
+            type: string
+          description: Attribute filters by key; filled from the `attr.<key>` keys of the object.
+          examples:
+          - shop_engine: magento
+          title: Attributes
+          type: object
+      title: CompanyFilter
       type: object
     CompanyListResponse:
       properties:
@@ -4543,6 +5375,16 @@ components:
             $ref: '#/components/schemas/CompanyResponse'
           title: Results
           type: array
+        selection_token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          description: 'Only with `selection_token=1`: a fingerprint of every matching company (for a bulk action''s `expected_token`);
+            null over 5000 companies.'
+          examples:
+          - 9f86d081884c7d659a2feaa0c55ad015
+          title: Selection Token
       required:
       - count
       - next
@@ -4671,6 +5513,14 @@ components:
           - size: micro
           title: Attributes
           type: object
+        attribute_sources:
+          additionalProperties:
+            type: string
+          description: '{key: "audit"} for an attribute the audit analysis filled; a key absent = a person''s value.'
+          examples:
+          - shop_speed: audit
+          title: Attribute Sources
+          type: object
         score_points:
           anyOf:
           - type: integer
@@ -4701,6 +5551,27 @@ components:
           description: Owner; null = none.
           examples:
           - null
+        contact_mode:
+          description: 'Who works the company: phone, ai (automation acts only on these) or personal.'
+          examples:
+          - ai
+          title: Contact Mode
+          type: string
+        contact_mode_changed_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          description: Last change of the contact mode; null = never changed.
+          examples:
+          - null
+          title: Contact Mode Changed At
+        phone:
+          description: 'A phone to call: the primary contact''s, else the oldest contact''s with one; empty = none.'
+          examples:
+          - +48 600 000 000
+          title: Phone
+          type: string
       required:
       - id
       - name
@@ -4721,11 +5592,53 @@ components:
       - last_activity_at
       - origin
       - attributes
+      - attribute_sources
       - score_points
       - score_segment
       - scored_at
       - owner
+      - contact_mode
+      - contact_mode_changed_at
+      - phone
       title: CompanyResponse
+      type: object
+    CompanySampleItem:
+      properties:
+        id:
+          description: Company id.
+          examples:
+          - 100
+          title: Id
+          type: integer
+        name:
+          description: Name.
+          examples:
+          - Example Shop
+          title: Name
+          type: string
+        domain:
+          description: Registrable domain.
+          examples:
+          - example-shop-2.test
+          title: Domain
+          type: string
+      required:
+      - id
+      - name
+      - domain
+      title: CompanySampleItem
+      type: object
+    CompanySampleResponse:
+      properties:
+        results:
+          description: Companies drawn at random within the filters (≤ n).
+          items:
+            $ref: '#/components/schemas/CompanySampleItem'
+          title: Results
+          type: array
+      required:
+      - results
+      title: CompanySampleResponse
       type: object
     ComposeRequest:
       additionalProperties: false
@@ -4923,6 +5836,14 @@ components:
       - results
       title: ContactListResponse
       type: object
+    ContactMode:
+      description: 'Who works a company: automation acts only on `ai` companies; `phone` and `personal` are a person''s.'
+      enum:
+      - phone
+      - ai
+      - personal
+      title: ContactMode
+      type: string
     ContactResponse:
       properties:
         id:
@@ -5685,7 +6606,7 @@ components:
             type: integer
           description: Anonymised contacts per channel idx.
           examples:
-          - default-europe: 1
+          - example-store: 1
           title: Anonymised
           type: object
       required:
@@ -5703,7 +6624,7 @@ components:
           type: integer
         trigger:
           $ref: '#/components/schemas/RuleTrigger'
-          description: stage_entered or intel_ready.
+          description: 'stage_entered, intel_ready or contact_mode_ai (the handover: the contact mode became ai).'
         stage_key:
           anyOf:
           - maxLength: 64
@@ -5793,6 +6714,93 @@ components:
       - op
       title: Disqualifier
       type: object
+    DraftPreviewRequest:
+      additionalProperties: false
+      properties:
+        template_id:
+          anyOf:
+          - minimum: 1
+            type: integer
+          - type: 'null'
+          default: null
+          description: The template being edited (one language and audience variant).
+          examples:
+          - 7
+          title: Template Id
+        template_key:
+          anyOf:
+          - maxLength: 128
+            minLength: 1
+            type: string
+          - type: 'null'
+          default: null
+          description: Or a template key, resolved like a real draft (the contact's language, the company's lead type).
+          examples:
+          - lead.cold.b2b
+          title: Template Key
+        contact_id:
+          anyOf:
+          - minimum: 1
+            type: integer
+          - type: 'null'
+          default: null
+          description: 'Contact of the company with an e-mail; omitted: the one a draft would get.'
+          title: Contact Id
+        version:
+          anyOf:
+          - $ref: '#/components/schemas/UnsavedVersionRequest'
+          - type: 'null'
+          default: null
+          description: Unsaved content to draft on (subject, body, json_schema, model); nothing is saved.
+      title: DraftPreviewRequest
+      type: object
+    DraftQuotaStatus:
+      properties:
+        cap:
+          description: Today's sending cap of the channel (communicator).
+          examples:
+          - 40
+          title: Cap
+          type: integer
+        open_day:
+          description: Today is a sending day of the channel; with quota 0 on an open day the channel is alerted.
+          examples:
+          - true
+          title: Open Day
+          type: boolean
+        percent:
+          description: Draft quota as a percentage of the cap.
+          examples:
+          - 125
+          title: Percent
+          type: integer
+        quota:
+          description: 'Automated first drafts allowed today: floor(cap × percent / 100).'
+          examples:
+          - 50
+          title: Quota
+          type: integer
+        used:
+          description: Automated first drafts created today.
+          examples:
+          - 50
+          title: Used
+          type: integer
+        remaining:
+          description: quota − used, never below 0.
+          examples:
+          - 0
+          title: Remaining
+          type: integer
+      required:
+      - cap
+      - open_day
+      - percent
+      - quota
+      - used
+      - remaining
+      title: DraftQuotaStatus
+      type: object
     DraftResponse:
       properties:
         message_id:
@@ -5812,6 +6820,24 @@ components:
       - status
       title: DraftResponse
       type: object
+    DraftWaitingResponse:
+      properties:
+        waiting:
+          description: Companies with a rule draft waiting for the daily draft quota.
+          examples:
+          - 120
+          title: Waiting
+          type: integer
+        quota:
+          anyOf:
+          - $ref: '#/components/schemas/DraftQuotaStatus'
+          - type: 'null'
+          description: communicator's quota of today; null = no communicator channel.
+      required:
+      - waiting
+      - quota
+      title: DraftWaitingResponse
+      type: object
     FieldListResponse:
       properties:
         results:
@@ -5824,72 +6850,41 @@ components:
       - results
       title: FieldListResponse
       type: object
-    FieldOptionResponse:
-      properties:
-        value:
-          examples:
-          - red
-          title: Value
-          type: string
-        label:
-          examples:
-          - Red
-          title: Label
-          type: string
-      required:
-      - value
-      - label
-      title: FieldOptionResponse
-      type: object
     FieldResponse:
-      description: '`GET fields/` item — one writable field of the adapter''s catalog (contract A3 § 2).'
       properties:
-        key:
+        name:
+          description: 'Fact name: a built-in or attr.<key>.'
           examples:
-          - meta_title
-          title: Key
+          - attr.size
+          title: Name
+          type: string
+        kind:
+          description: Kind; decides the ops a condition may use.
+          examples:
+          - select
+          title: Kind
           type: string
         label:
+          description: Label.
           examples:
-          - Meta title
+          - Company size
           title: Label
           type: string
-        type:
-          description: text | html | select | multiselect
-          examples:
-          - text
-          title: Type
-          type: string
-        max_length:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          default: null
-          examples:
-          - 60
-          title: Max Length
-        translatable:
-          default: true
-          title: Translatable
-          type: boolean
         options:
-          anyOf:
-          - items:
-              $ref: '#/components/schemas/FieldOptionResponse'
-            type: array
-          - type: 'null'
-          default: null
+          description: Choices {value, label} of select facts.
+          examples:
+          - []
+          items:
+            additionalProperties:
+              type: string
+            type: object
           title: Options
-        options_truncated:
-          anyOf:
-          - type: boolean
-          - type: 'null'
-          default: null
-          title: Options Truncated
+          type: array
       required:
-      - key
+      - name
+      - kind
       - label
-      - type
+      - options
       title: FieldResponse
       type: object
     FunnelOrigin:
@@ -6272,6 +7267,12 @@ components:
           examples:
           - null
           title: Owner Id
+        contact_mode:
+          description: Contact mode of created companies (phone, ai or personal).
+          examples:
+          - ai
+          title: Contact Mode
+          type: string
         rules_queued:
           default: 0
           description: 'Rule evaluations queued: one per created company with run_rules.'
@@ -6320,6 +7321,7 @@ components:
       - created_at
       - run_rules
       - owner_id
+      - contact_mode
       - ignored_columns
       - automation_started_count
       - report
@@ -6453,6 +7455,12 @@ components:
           examples:
           - null
           title: Owner Id
+        contact_mode:
+          description: Contact mode of created companies (phone, ai or personal).
+          examples:
+          - ai
+          title: Contact Mode
+          type: string
         rules_queued:
           default: 0
           description: 'Rule evaluations queued: one per created company with run_rules.'
@@ -6495,6 +7503,7 @@ components:
       - created_at
       - run_rules
       - owner_id
+      - contact_mode
       - ignored_columns
       - automation_started_count
       title: ImportBatchResponse
@@ -6714,7 +7723,8 @@ components:
           title: Warnings
           type: array
         fields:
-          description: The fields a column can go to (built-in ones in display order, then the channel's active custom fields; `ignore` is not listed).
+          description: The fields a column can go to (built-in ones in display order, then the channel's active custom fields;
+            `ignore` is not listed).
           items:
             $ref: '#/components/schemas/ImportFieldResponse'
           title: Fields
@@ -6966,14 +7976,49 @@ components:
       additionalProperties: false
       properties:
         company_ids:
-          description: Companies of the channel, at most 200.
+          anyOf:
+          - items:
+              type: integer
+            maxItems: 200
+            minItems: 1
+            type: array
+          - type: 'null'
+          default: null
+          description: Companies of the channel, at most 200; or `filter`.
           examples:
           - - 1
-          items:
-            type: integer
-          minItems: 1
           title: Company Ids
-          type: array
+        filter:
+          anyOf:
+          - $ref: '#/components/schemas/CompanyFilter'
+          - type: 'null'
+          default: null
+          description: The company list's filter parameters (`GET companies/`); at most 5000 companies.
+          examples:
+          - attr.shop_engine: magento
+            contact_mode: phone
+            owner: none
+        expected_count:
+          anyOf:
+          - maximum: 5000
+            minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          description: 'With `filter`: the number of companies the list showed (its `count`).'
+          examples:
+          - 340
+          title: Expected Count
+        expected_token:
+          anyOf:
+          - pattern: ^[0-9a-f]{32}$
+            type: string
+          - type: 'null'
+          default: null
+          description: 'Optional, with `filter`: the list''s `selection_token`; other companies now is a 409.'
+          examples:
+          - 9f86d081884c7d659a2feaa0c55ad015
+          title: Expected Token
         owner_id:
           anyOf:
           - maximum: 2147483647
@@ -6985,7 +8030,6 @@ components:
           - 7
           title: Owner Id
       required:
-      - company_ids
       - owner_id
       title: OwnerAssignRequest
       type: object
@@ -6997,8 +8041,23 @@ components:
           - 3
           title: Updated
           type: integer
+        skipped:
+          description: Selected companies that did not change (already so, or deleted meanwhile).
+          examples:
+          - 1
+          title: Skipped
+          type: integer
+        failed:
+          description: 'By filter: ids of a chunk that failed after an earlier one committed (not changed; try again).'
+          examples:
+          - []
+          items:
+            type: integer
+          title: Failed
+          type: array
       required:
       - updated
+      - skipped
       title: OwnerAssignResponse
       type: object
     OwnerListResponse:
@@ -7084,6 +8143,19 @@ components:
           default: null
           description: Used by the analysis.
           title: Is Active
+        fills_attributes:
+          anyOf:
+          - items:
+              maxLength: 48
+              pattern: ^[a-z][a-z0-9_]*$
+              type: string
+            maxItems: 50
+            type: array
+          - type: 'null'
+          default: null
+          description: Keys of active company attributes the analysis may fill from its `attributes` answer (a person's value
+            is never overwritten).
+          title: Fills Attributes
       title: AnalysisProfileUpdateRequest
       type: object
     PatchedAttributeDefinitionUpdateRequest:
@@ -7254,6 +8326,13 @@ components:
           default: null
           description: Owner (an assignable user); null clears the owner.
           title: Owner Id
+        contact_mode:
+          anyOf:
+          - $ref: '#/components/schemas/ContactMode'
+          - type: 'null'
+          default: null
+          description: 'Who works the company: phone, ai (automation acts only on these) or personal. To ai = the handover;
+            away from ai stops automation.'
       title: CompanyUpdateRequest
       type: object
     PatchedContactUpdateRequest:
@@ -7543,7 +8622,7 @@ components:
           - $ref: '#/components/schemas/RuleTrigger'
           - type: 'null'
           default: null
-          description: stage_entered or intel_ready.
+          description: 'stage_entered, intel_ready or contact_mode_ai (the handover: the contact mode became ai).'
         stage_id:
           anyOf:
           - type: integer
@@ -7621,6 +8700,18 @@ components:
           default: null
           description: All must hold, else the run is skipped.
           title: Conditions
+        arms:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/RuleArm'
+            maxItems: 5
+            minItems: 1
+            type: array
+          - type: 'null'
+          default: null
+          description: 'A/B of a communicate rule: 1-5 templates with weights, drawn once per company. Given, it replaces
+            the arms and template_key becomes the first arm''s; omitted, template_key alone is the one arm.'
+          title: Arms
       title: RuleUpdateRequest
       type: object
     PatchedScoringProfileUpdateRequest:
@@ -7802,52 +8893,30 @@ components:
       title: ProfileRequest
       type: object
     ProfileResponse:
-      description: '`GET/PUT profile/?channel=` — one scope''s own data (blank channel = the instance).'
+      description: List shape — the prompt is never listed.
       properties:
-        channel:
-          description: Blank = the whole instance, else a channel overlay
+        id:
+          description: Profile id.
           examples:
-          - ''
-          title: Channel
+          - 100
+          title: Id
+          type: integer
+        key:
+          description: Profile key.
+          examples:
+          - leads.analysis
+          title: Key
           type: string
-        data:
-          additionalProperties: true
+        model:
+          description: Toolbox model.
           examples:
-          - brand:
-              differentiators:
-              - Made to order
-              text: We build modular sofas.
-          title: Data
-          type: object
-        version:
-          description: 0 = never saved
-          examples:
-          - 3
-          title: Version
-          type: integer
-        schema_version:
-          examples:
-          - 1
-          title: Schema Version
-          type: integer
-        updated_by_id:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Updated By Id
-        modified_at:
-          anyOf:
-          - format: date-time
-            type: string
-          - type: 'null'
-          title: Modified At
+          - fake-chat
+          title: Model
+          type: string
       required:
-      - channel
-      - data
-      - version
-      - schema_version
-      - updated_by_id
-      - modified_at
+      - id
+      - key
+      - model
       title: ProfileResponse
       type: object
     RecurringPeriod:
@@ -7882,6 +8951,47 @@ components:
           - 7
           title: Out Of Office
       title: ResumeDays
+      type: object
+    RetentionNextBatchResponse:
+      properties:
+        date:
+          description: Day of the next anonymisation (channel timezone).
+          examples:
+          - '2027-01-01'
+          format: date
+          title: Date
+          type: string
+        cadence:
+          description: quarterly or continuous.
+          examples:
+          - quarterly
+          title: Cadence
+          type: string
+        retention_days:
+          description: Days of inactivity after which contacts go.
+          examples:
+          - 730
+          title: Retention Days
+          type: integer
+        contacts:
+          description: Contacts it would anonymise, as the data stands now.
+          examples:
+          - 42
+          title: Contacts
+          type: integer
+        companies:
+          description: Companies those contacts belong to.
+          examples:
+          - 17
+          title: Companies
+          type: integer
+      required:
+      - date
+      - cadence
+      - retention_days
+      - contacts
+      - companies
+      title: RetentionNextBatchResponse
       type: object
     RetentionState:
       properties:
@@ -7919,6 +9029,129 @@ components:
       - score
       title: RuleAction
       type: string
+    RuleArm:
+      additionalProperties: false
+      properties:
+        template_key:
+          description: Communicator template of the channel.
+          maxLength: 128
+          minLength: 1
+          title: Template Key
+          type: string
+        weight:
+          description: Relative weight of the draw.
+          examples:
+          - 50
+          maximum: 1000
+          minimum: 1
+          title: Weight
+          type: integer
+      required:
+      - template_key
+      - weight
+      title: RuleArm
+      type: object
+    RuleArmResponse:
+      properties:
+        template_key:
+          description: Communicator template.
+          examples:
+          - lead.cold.b2b
+          title: Template Key
+          type: string
+        weight:
+          description: Relative weight of the draw.
+          examples:
+          - 1
+          title: Weight
+          type: integer
+      required:
+      - template_key
+      - weight
+      title: RuleArmResponse
+      type: object
+    RuleArmResult:
+      properties:
+        template_key:
+          description: The arm (template key).
+          examples:
+          - lead.cold.b2b
+          title: Template Key
+          type: string
+        weight:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: Weight now; null = the arm was removed from the rule.
+          examples:
+          - 1
+          title: Weight
+        draws:
+          description: Companies that drew the arm in the range (by draw day).
+          examples:
+          - 50
+          title: Draws
+          type: integer
+        drafted:
+          description: Of those, companies with a first draft.
+          examples:
+          - 48
+          title: Drafted
+          type: integer
+        total:
+          $ref: '#/components/schemas/RuleResultCounts'
+          description: Every template version of the arm's threads added up.
+        versions:
+          description: Per template version of the arm's threads (follow-ups under their step's template).
+          items:
+            $ref: '#/components/schemas/RuleVersionResult'
+          title: Versions
+          type: array
+      required:
+      - template_key
+      - weight
+      - draws
+      - drafted
+      - total
+      - versions
+      title: RuleArmResult
+      type: object
+    RuleDrawResponse:
+      properties:
+        rule_id:
+          description: The communicate rule.
+          examples:
+          - 100
+          title: Rule Id
+          type: integer
+        template_key:
+          description: The arm (template) drawn for the company.
+          examples:
+          - lead.cold.speed
+          title: Template Key
+          type: string
+        message_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: First draft written with it; null = none yet.
+          examples:
+          - 7
+          title: Message Id
+        created_at:
+          description: Drawn.
+          examples:
+          - '2026-12-08T12:00:00Z'
+          format: date-time
+          title: Created At
+          type: string
+      required:
+      - rule_id
+      - template_key
+      - message_id
+      - created_at
+      title: RuleDrawResponse
+      type: object
     RuleListResponse:
       properties:
         results:
@@ -7936,7 +9169,7 @@ components:
       properties:
         trigger:
           $ref: '#/components/schemas/RuleTrigger'
-          description: stage_entered or intel_ready.
+          description: 'stage_entered, intel_ready or contact_mode_ai (the handover: the contact mode became ai).'
           examples:
           - stage_entered
         stage_id:
@@ -7997,6 +9230,18 @@ components:
             $ref: '#/components/schemas/Condition'
           title: Conditions
           type: array
+        arms:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/RuleArm'
+            maxItems: 5
+            minItems: 1
+            type: array
+          - type: 'null'
+          default: null
+          description: 'A/B of a communicate rule: 1-5 templates with weights, drawn once per company. Given, it replaces
+            the arms and template_key becomes the first arm''s; omitted, template_key alone is the one arm.'
+          title: Arms
       required:
       - trigger
       title: RuleRequest
@@ -8010,7 +9255,7 @@ components:
           title: Id
           type: integer
         trigger:
-          description: stage_entered or intel_ready.
+          description: stage_entered, intel_ready or contact_mode_ai.
           examples:
           - stage_entered
           title: Trigger
@@ -8082,6 +9327,15 @@ components:
             type: object
           title: Conditions
           type: array
+        arms:
+          description: Templates a communicate rule draws from, with weights; one arm = no A/B; [] for other actions.
+          examples:
+          - - template_key: lead.cold.b2b
+              weight: 1
+          items:
+            $ref: '#/components/schemas/RuleArmResponse'
+          title: Arms
+          type: array
       required:
       - id
       - trigger
@@ -8095,7 +9349,122 @@ components:
       - is_active
       - order
       - conditions
+      - arms
       title: RuleResponse
+      type: object
+    RuleResultCounts:
+      properties:
+        sent:
+          description: Delivered in the range (by send day).
+          examples:
+          - 40
+          title: Sent
+          type: integer
+        replied:
+          description: Sent messages with at least one human reply.
+          examples:
+          - 3
+          title: Replied
+          type: integer
+        replies:
+          additionalProperties:
+            type: integer
+          description: Human replies by class; unclassified = none.
+          examples:
+          - interested: 2
+          title: Replies
+          type: object
+        replies_total:
+          description: All human replies.
+          examples:
+          - 3
+          title: Replies Total
+          type: integer
+        reply_rate:
+          anyOf:
+          - type: number
+          - type: 'null'
+          description: replied / sent, percent; null when nothing was sent.
+          examples:
+          - 7.5
+          title: Reply Rate
+        rejected:
+          description: Drafts a reviewer rejected or skipped (by review day).
+          examples:
+          - 5
+          title: Rejected
+          type: integer
+        reject_reasons:
+          additionalProperties:
+            type: integer
+          description: Rejections by reason; blank = none given.
+          examples:
+          - ? ''
+            : 5
+          title: Reject Reasons
+          type: object
+        bounces:
+          description: Hard bounces of sent messages.
+          examples:
+          - 0
+          title: Bounces
+          type: integer
+        optouts:
+          description: Suspected opt-out replies.
+          examples:
+          - 0
+          title: Optouts
+          type: integer
+      required:
+      - sent
+      - replied
+      - replies
+      - replies_total
+      - reply_rate
+      - rejected
+      - reject_reasons
+      - bounces
+      - optouts
+      title: RuleResultCounts
+      type: object
+    RuleResultsResponse:
+      properties:
+        rule_id:
+          description: Rule id.
+          examples:
+          - 100
+          title: Rule Id
+          type: integer
+        date_from:
+          anyOf:
+          - format: date
+            type: string
+          - type: 'null'
+          description: First day, inclusive.
+          examples:
+          - '2026-12-01'
+          title: Date From
+        date_to:
+          anyOf:
+          - format: date
+            type: string
+          - type: 'null'
+          description: Last day, inclusive.
+          examples:
+          - null
+          title: Date To
+        arms:
+          description: Current arms in rule order, then removed arms that were drawn.
+          items:
+            $ref: '#/components/schemas/RuleArmResult'
+          title: Arms
+          type: array
+      required:
+      - rule_id
+      - date_from
+      - date_to
+      - arms
+      title: RuleResultsResponse
       type: object
     RuleRunListResponse:
       properties:
@@ -8179,6 +9548,23 @@ components:
           - Example Shop
           title: Company Name
           type: string
+        message_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: Communicator message the run drafted; null = none.
+          examples:
+          - 7
+          title: Message Id
+        withdrawn_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          description: A switch away from ai withdrew the run's draft (it no longer counts for the cooldown).
+          examples:
+          - null
+          title: Withdrawn At
       required:
       - id
       - rule_id
@@ -8187,14 +9573,68 @@ components:
       - outcome
       - detail
       - company_name
+      - message_id
+      - withdrawn_at
       title: RuleRunResponse
       type: object
     RuleTrigger:
       enum:
       - stage_entered
       - intel_ready
+      - contact_mode_ai
       title: RuleTrigger
       type: string
+    RuleVersionResult:
+      properties:
+        template_id:
+          description: Communicator template (language and audience variant).
+          examples:
+          - 7
+          title: Template Id
+          type: integer
+        template_key:
+          description: Template key.
+          examples:
+          - lead.cold.b2b
+          title: Template Key
+          type: string
+        language:
+          description: ISO 639-1, lower case.
+          examples:
+          - pl
+          title: Language
+          type: string
+        audience:
+          description: Audience (lead type) of the variant; blank = every audience.
+          examples:
+          - ''
+          title: Audience
+          type: string
+        version_id:
+          description: Template version id.
+          examples:
+          - 12
+          title: Version Id
+          type: integer
+        version_number:
+          description: Version number.
+          examples:
+          - 3
+          title: Version Number
+          type: integer
+        counts:
+          $ref: '#/components/schemas/RuleResultCounts'
+          description: Counts of the version.
+      required:
+      - template_id
+      - template_key
+      - language
+      - audience
+      - version_id
+      - version_number
+      - counts
+      title: RuleVersionResult
+      type: object
     ScoreReason:
       properties:
         field:
@@ -8279,6 +9719,15 @@ components:
       - profile_id
       title: ScoreResponse
       type: object
+    ScoreSegment:
+      description: S1 is the best segment, S4 the worst (and every disqualified company).
+      enum:
+      - S1
+      - S2
+      - S3
+      - S4
+      title: ScoreSegment
+      type: string
     ScoringProfileListResponse:
       properties:
         results:
@@ -8650,6 +10099,228 @@ components:
       - created_at
       title: SuppressionRow
       type: object
+    TeamActivityCounts:
+      properties:
+        user_id:
+          description: User id.
+          examples:
+          - 7
+          title: User Id
+          type: integer
+        user:
+          description: Full name, else the username.
+          examples:
+          - Anna Nowak
+          title: User
+          type: string
+        calls:
+          description: 'Calls logged: phone tasks done with an outcome.'
+          examples:
+          - 12
+          title: Calls
+          type: integer
+        calls_by_result:
+          additionalProperties:
+            type: integer
+          description: Done phone tasks per call result (not_answered, answered, call_back, wrong_number, not_interested,
+            meeting_booked); a result with none is absent.
+          examples:
+          - answered: 4
+            meeting_booked: 1
+            not_answered: 7
+          title: Calls By Result
+          type: object
+        tasks_done:
+          description: Other tasks done (calls not included).
+          examples:
+          - 3
+          title: Tasks Done
+          type: integer
+        meetings:
+          description: Meeting tasks created.
+          examples:
+          - 1
+          title: Meetings
+          type: integer
+        handovers_ai:
+          description: Companies switched to contact mode ai.
+          examples:
+          - 20
+          title: Handovers Ai
+          type: integer
+        drafts_accepted:
+          description: Drafts accepted in review.
+          examples:
+          - 15
+          title: Drafts Accepted
+          type: integer
+        drafts_edited:
+          description: Draft versions edited by hand in review.
+          examples:
+          - 4
+          title: Drafts Edited
+          type: integer
+        drafts_rejected:
+          description: Drafts rejected in review.
+          examples:
+          - 2
+          title: Drafts Rejected
+          type: integer
+        drafts_escalated:
+          description: Drafts escalated to another person.
+          examples:
+          - 1
+          title: Drafts Escalated
+          type: integer
+      required:
+      - user_id
+      - user
+      - calls
+      - tasks_done
+      - meetings
+      - handovers_ai
+      - drafts_accepted
+      - drafts_edited
+      - drafts_rejected
+      - drafts_escalated
+      title: TeamActivityCounts
+      type: object
+    TeamActivityResponse:
+      properties:
+        date_from:
+          description: First day of the range.
+          examples:
+          - '2026-12-01'
+          format: date
+          title: Date From
+          type: string
+        date_to:
+          description: Last day of the range.
+          examples:
+          - '2026-12-07'
+          format: date
+          title: Date To
+          type: string
+        timezone:
+          description: Timezone the days are read in.
+          examples:
+          - Europe/Warsaw
+          title: Timezone
+          type: string
+        rows:
+          description: Per person and day with any count; by name, then day.
+          items:
+            $ref: '#/components/schemas/TeamActivityRow'
+          title: Rows
+          type: array
+        totals:
+          description: 'Per person: the sums over the range, by name.'
+          items:
+            $ref: '#/components/schemas/TeamActivityCounts'
+          title: Totals
+          type: array
+      required:
+      - date_from
+      - date_to
+      - timezone
+      - rows
+      - totals
+      title: TeamActivityResponse
+      type: object
+    TeamActivityRow:
+      properties:
+        user_id:
+          description: User id.
+          examples:
+          - 7
+          title: User Id
+          type: integer
+        user:
+          description: Full name, else the username.
+          examples:
+          - Anna Nowak
+          title: User
+          type: string
+        calls:
+          description: 'Calls logged: phone tasks done with an outcome.'
+          examples:
+          - 12
+          title: Calls
+          type: integer
+        calls_by_result:
+          additionalProperties:
+            type: integer
+          description: Done phone tasks per call result (not_answered, answered, call_back, wrong_number, not_interested,
+            meeting_booked); a result with none is absent.
+          examples:
+          - answered: 4
+            meeting_booked: 1
+            not_answered: 7
+          title: Calls By Result
+          type: object
+        tasks_done:
+          description: Other tasks done (calls not included).
+          examples:
+          - 3
+          title: Tasks Done
+          type: integer
+        meetings:
+          description: Meeting tasks created.
+          examples:
+          - 1
+          title: Meetings
+          type: integer
+        handovers_ai:
+          description: Companies switched to contact mode ai.
+          examples:
+          - 20
+          title: Handovers Ai
+          type: integer
+        drafts_accepted:
+          description: Drafts accepted in review.
+          examples:
+          - 15
+          title: Drafts Accepted
+          type: integer
+        drafts_edited:
+          description: Draft versions edited by hand in review.
+          examples:
+          - 4
+          title: Drafts Edited
+          type: integer
+        drafts_rejected:
+          description: Drafts rejected in review.
+          examples:
+          - 2
+          title: Drafts Rejected
+          type: integer
+        drafts_escalated:
+          description: Drafts escalated to another person.
+          examples:
+          - 1
+          title: Drafts Escalated
+          type: integer
+        day:
+          description: Day in the channel timezone.
+          examples:
+          - '2026-12-07'
+          format: date
+          title: Day
+          type: string
+      required:
+      - user_id
+      - user
+      - calls
+      - tasks_done
+      - meetings
+      - handovers_ai
+      - drafts_accepted
+      - drafts_edited
+      - drafts_rejected
+      - drafts_escalated
+      - day
+      title: TeamActivityRow
+      type: object
     Thresholds:
       additionalProperties: false
       properties:
@@ -8691,6 +10362,44 @@ components:
       required:
       - stage_key
       title: TransitionRequest
+      type: object
+    UnsavedVersionRequest:
+      additionalProperties: false
+      description: Template version content to draft on without saving it; an omitted field keeps the current version's value.
+      properties:
+        subject:
+          anyOf:
+          - maxLength: 255
+            type: string
+          - type: 'null'
+          default: null
+          description: Subject (static) or a label.
+          title: Subject
+        body:
+          anyOf:
+          - minLength: 1
+            type: string
+          - type: 'null'
+          default: null
+          description: Static body, or system prompt + '=== USER ===' line + user prompt.
+          title: Body
+        json_schema:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          default: null
+          description: Output schema (ai_prompt); null clears it.
+          title: Json Schema
+        model:
+          anyOf:
+          - maxLength: 128
+            type: string
+          - type: 'null'
+          default: null
+          description: Toolbox model id (ai_prompt).
+          title: Model
+      title: UnsavedVersionRequest
       type: object
   securitySchemes:
     jwtAuth:

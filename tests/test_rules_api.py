@@ -9,7 +9,7 @@ from django_leads.models import Stage
 from django_leads.services import outreach_service
 from tests.conftest import api_url
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("ai_companies")]
 
 
 def test_rule_crud_enforces_conditionals(admin_api, channel):

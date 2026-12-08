@@ -10,16 +10,16 @@ from django.db import IntegrityError, transaction
 from django.db.models import Model, QuerySet
 
 from django_leads.models import AnalysisProfile, Channel, RecipientPickProfile, RuleRun, Stage, StageRule
-from django_leads.services import condition_service
+from django_leads.services import ab_service, condition_service, fill_service
 
 RULE_FIELDS = frozenset(
     {
         "trigger", "stage_id", "action", "template_key", "contact_strategy", "require_hooks",
-        "require_email", "cooldown_hours", "is_active", "order", "conditions",
+        "require_email", "cooldown_hours", "is_active", "order", "conditions", "arms",
     }
 )  # fmt: skip
 PROFILE_FIELDS = {
-    AnalysisProfile: frozenset({"key", "prompt_text", "json_schema", "model", "is_active"}),
+    AnalysisProfile: frozenset({"key", "prompt_text", "json_schema", "model", "is_active", "fills_attributes"}),
     RecipientPickProfile: frozenset({"key", "prompt_text", "json_schema", "model"}),
 }
 
@@ -39,8 +39,10 @@ def list_rule_runs(channel: Channel, company_id: int | None = None) -> QuerySet[
 
 def save_rule(rule: StageRule, fields: dict[str, Any]) -> StageRule:
     """Raises ValueError (field not editable, unknown stage, a condition on an unknown field or with an op its kind
-    does not take) and Django ValidationError (`clean()`)."""
+    does not take, an arm's template missing in the channel) and Django ValidationError (`clean()`). `arms` and
+    `template_key` are kept in step (`ab_service.normalise`)."""
     _check(fields, RULE_FIELDS)
+    fields = ab_service.normalise(rule.channel, fields)
     if fields.get("stage_id") and not Stage.objects.filter(pk=fields["stage_id"], channel_id=rule.channel_id).exists():
         raise ValueError("stage not found in this channel")
     if "conditions" in fields:
@@ -53,7 +55,11 @@ def save_rule(rule: StageRule, fields: dict[str, Any]) -> StageRule:
 
 
 def save_profile(profile: Model, fields: dict[str, Any]) -> Model:
+    """Raises ValueError (field not editable, `fills_attributes` naming no active company attribute) and
+    `ProfileExists`."""
     _check(fields, PROFILE_FIELDS[type(profile)])
+    if "fills_attributes" in fields:
+        fill_service.check_keys(profile.channel, fields["fills_attributes"])
     for field, value in fields.items():
         setattr(profile, field, value)
     try:

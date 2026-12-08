@@ -150,11 +150,19 @@ def test_bulk_assign_changes_only_what_differs(admin_api, channel):
     anna = staff("anna")
     owned, free = new_company(channel, "a.test", anna), new_company(channel, "b.test")
     body = {"company_ids": [owned.pk, free.pk], "owner_id": anna.pk}
-    assert admin_api.post(api_url("companies/assign/"), body, format="json").json() == {"updated": 1}
+    assert admin_api.post(api_url("companies/assign/"), body, format="json").json() == {
+        "updated": 1,
+        "skipped": 1,
+        "failed": [],
+    }
     free.refresh_from_db()
     assert free.owner_id == anna.pk and owner_notes(free) == ["owner: anna"] and owner_notes(owned) == []
     body["owner_id"] = None
-    assert admin_api.post(api_url("companies/assign/"), body, format="json").json() == {"updated": 2}
+    assert admin_api.post(api_url("companies/assign/"), body, format="json").json() == {
+        "updated": 2,
+        "skipped": 0,
+        "failed": [],
+    }
     assert not Company.objects.filter(owner__isnull=False).exists()
 
 

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
+from django_leads.enums import ContactMode
 from django_leads.models import Channel
 from django_leads.services import import_service
 from django_leads.tasks import enqueue_import
@@ -22,6 +23,12 @@ class Command(BaseCommand):
             action="store_true",
             help="Created companies enter their first stage with its rules (one rule evaluation per company)",
         )
+        parser.add_argument(
+            "--contact-mode",
+            choices=ContactMode.values,
+            default=ContactMode.PERSONAL,
+            help="Contact mode of created companies (automation acts only on ai); matched ones keep theirs",
+        )
 
     def handle(self, *args, **options) -> None:
         channel = Channel.objects.filter(idx=options["channel"]).first()
@@ -30,7 +37,12 @@ class Command(BaseCommand):
         path = Path(options["file"])
         content = path.read_text(encoding="utf-8-sig")
         batch = import_service.create_batch(
-            channel, path.name, len(content.encode()), "manage.py", run_rules=options["run_rules"]
+            channel,
+            path.name,
+            len(content.encode()),
+            "manage.py",
+            run_rules=options["run_rules"],
+            contact_mode=options["contact_mode"],
         )
         if not options["sync"]:
             import_service.store_upload(batch.pk, content)

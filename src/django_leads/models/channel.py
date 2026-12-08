@@ -5,6 +5,8 @@
 from django.db import models
 from django_utils.models.base_model import BaseModel
 
+from django_leads.enums import RetentionBatch
+
 
 class ChannelManager(models.Manager):
     def get_by_natural_key(self, idx: str) -> "Channel":
@@ -25,6 +27,12 @@ class Channel(BaseModel):
     )
     languages = models.ManyToManyField("django_regional.Language", blank=True, related_name="leads_channels")
     retention_days = models.PositiveIntegerField(null=True, blank=True)
+    # Quarterly: idle contacts go in one batch on 1 Jan / Apr / Jul / Oct after a warning 14 days before;
+    # continuous: every daily run.
+    retention_batch = models.CharField(max_length=16, choices=RetentionBatch.choices, default=RetentionBatch.QUARTERLY)
+    # The batch date whose warning went out, and the batch date that ran (written by `retention_service` only).
+    retention_warned_for = models.DateField(null=True, blank=True, editable=False)
+    retention_batch_ran_for = models.DateField(null=True, blank=True, editable=False)
     # Days until a "come back" task per reply class (`not_now`, `out_of_office`); a missing key = the default.
     resume_days = models.JSONField(default=dict, blank=True)
     # Pre-fills the currency of a new deal.

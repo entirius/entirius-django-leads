@@ -35,6 +35,8 @@ class _ProfileView(AdminView):
             profile = config_service.save_profile(profile, fields)
         except config_service.ProfileExists as error:
             raise Conflict(str(error), code="profile_exists") from None
+        except ValueError as error:
+            raise ValidationError({"fills_attributes": [str(error)]}) from None
         return self.dump(profile, self.detail_item)
 
 

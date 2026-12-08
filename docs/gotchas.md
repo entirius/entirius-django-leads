@@ -18,6 +18,14 @@ item below: the rule, then where it is enforced.
   reads. A bulk `Activity.objects.create` elsewhere makes a company look idle.
 - **Leads has no history purge.** The History journal keeps its entries; retention is the GDPR one (anonymisation of
   idle contacts), nothing deletes entries by age.
+- **Two retention entry points.** The daily task `anonymise_inactive` (`retention_service.run_scheduled`) follows each
+  channel's cadence — on a `quarterly` channel it anonymises nothing outside a warned quarter day; a test that wants
+  contacts gone now calls `retention_service.anonymise_inactive(as_of)` or `POST test/anonymise-now/`. Never compute
+  the due set from anything but `last_activity_at` at batch time: storing it would ignore work done after the warning.
+- **Bulk by filter goes through `list_companies`.** A new list filter is automatically a bulk filter; a filter added
+  to the list view only (not to `CompanyListQuery` / `list_companies`) is a 400 in the bulk body. A new list-only query
+  key (like `selection_token`) goes into `FILTER_IGNORED_KEYS`, or a bulk body copied from the list URL is a 400.
+  Bulk writers `select_for_update` with `.order_by("pk")`; without it two overlapping actions deadlock.
 - **`transition_stage` is the only stage change.** Setting `company.stage` directly skips the timeline and
   `stage_entered`, so no rule runs. Django admin keeps `stage` read-only and cannot add companies for that reason.
 - **Leads never writes a communicator `Message` or a contact_forms `Lead`** — drafts go through `communicate()`,
@@ -65,6 +73,30 @@ item below: the rule, then where it is enforced.
 
 ## Rules, gate and paid calls
 
+- **Automation reaches only `ai` companies; a person's action reaches every company.** A new automated path checks
+  `Company.contact_mode` on the locked row and records `blocked: contact_mode`; a new person path never does. The
+  actor is the origin of a draft: `rule:<id>` and `system` (the rotation) are automation, any other actor a person — a
+  new automated caller of `request_draft` uses one of them, and a person's username must never be `system`. The DRAFT
+  Activity stores the answer as `automated`; readers take the flag first and the actor only for older Activities.
+  `recipient_check` also runs on reads of the approval list: record its Activity only for a message on its way.
+  `contact_mode` has one writer, `contact_mode_service` (switch effects, timeline note); it is never in a whitelist.
+- **The `intel_ready` event carries the last contact mode change** (`audit:<id>:<changed_at>`): drop it and a
+  handover through a reused audit finds the old run and drafts nothing.
+- **A handover is checked twice: at the switch and in the worker.** The worker requires the event to end with the
+  company's current `contact_mode_changed_at` and re-runs `handover_blocker` on the locked row; a bulk switch queues
+  up to 200 tasks and a person may write meanwhile. Withdrawing a draft on a switch away from `ai` stamps its run
+  `withdrawn_at` — keep that, or the cooldown blocks the next handover.
+- **One draft per company and trigger is per evaluation.** `rule_service` passes the writer through the loop; a new
+  `communicate`-like action that drafts must count as a writer (`_writer`), and a run that did not draft must not.
+- **Every automated draft asks the quota under the channel lock.** A new automated drafting path calls
+  `draft_quota_service.has_room` inside the transaction that writes its claim (company lock first, then the channel)
+  and must leave a claimed row without a message while it drafts, or two workers take the last slot twice. A waiting
+  run resumes only through `rule_service.resume_waiting`, which runs every check again.
+- **An A/B draw is final.** `RuleDraw` is written once per (rule, company) and never redrawn while its arm is in the
+  rule; never redraw on a weight change, or a company switches arms mid-sequence and the results mix. A draw that has
+  a draft is never rewritten even when its arm left the rule (the results would lose their history).
+- **The audit never overwrites a person's attribute value.** `attribute_sources` marks audit values; every writer for
+  a person (`update_company`, `set_attribute_many`) must clear the mark, else the next audit overwrites their value.
 - **The outreach gate runs only inside `outreach_service.request_draft` and `compose_message`,** on locked company
   then contact rows. A new outreach path calls one of them; it never checks `block_reason` itself and never calls
   `communicate()` or `compose()`.
@@ -136,6 +168,13 @@ item below: the rule, then where it is enforced.
 - **`LEADS_ANONYMISED_DOMAIN` must be one value across leads, communicator and agreements** — the token is compared
   as a string.
 - **A company without any Activity is never picked by retention** (`last_activity_at` null).
+
+- **Only a GDPR erasure remembers a phone** (`anonymise_contact(..., erase_phone=True)`); the token is an HMAC keyed by
+  `SECRET_KEY` (`utils/phones.phone_token`), so a key rotation forgets every remembered phone. Never store a plain hash
+  of a phone: the number space is small enough to try every number.
+
+- **Migration `0023` is non-atomic** (`AddIndexConcurrently` on PostgreSQL). Never add another operation to it, and
+  never run it inside a wrapping transaction.
 
 ## API
 

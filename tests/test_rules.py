@@ -12,7 +12,7 @@ from django_leads.enums import ActivityKind, RuleAction, RuleOutcome, RuleTrigge
 from django_leads.models import Activity, Company, Contact, RuleRun, Stage
 from django_leads.services import recipient_service, rule_service, stage_service
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("ai_companies")]
 
 
 @pytest.fixture
@@ -40,6 +40,7 @@ def test_rule_fires_communicate_for_primary_contact(shop, make_rule, communicate
     assert kwargs["subject_ref"] == f"leads.Company:{shop.pk}" and kwargs["recipient"].legal_footer == "footer"
     assert kwargs["context"]["hooks"] == shop.hooks
     assert kwargs["audience"] == "RETAILER" == kwargs["context"]["lead_type"]  # the template variant (UX-003)
+    assert kwargs["automated"] is True  # counted in communicator's daily draft quota
     assert activity_messages(shop, ActivityKind.DRAFT)
 
 
@@ -129,11 +130,14 @@ def test_L10_same_stage_twice_within_cooldown_fires_once(
     assert communicate.call_count == 1
 
 
-def test_two_rules_on_one_stage_fire_independently(shop, make_rule, communicate):
-    stage = make_rule().stage
+def test_two_communicate_rules_on_one_stage_write_one_draft(shop, make_rule, communicate):
+    """F7: the first matching communicate rule writes, the second stands down (it used to write a second draft)."""
+    first = make_rule()
     make_rule(template_key="lead.cold.shop", order=1)
-    runs = rule_service.evaluate_rules(shop, RuleTrigger.STAGE_ENTERED, stage=stage)
-    assert [run.outcome for run in runs] == [RuleOutcome.FIRED, RuleOutcome.FIRED]
+    runs = rule_service.evaluate_rules(shop, RuleTrigger.STAGE_ENTERED, stage=first.stage)
+    assert [run.outcome for run in runs] == [RuleOutcome.FIRED, RuleOutcome.SKIPPED]
+    assert runs[1].detail == f"skipped: superseded_by_rule:{first.pk}"
+    communicate.assert_called_once()
 
 
 def test_L11_intel_ready_zero_hooks_skips_unless_require_hooks_false(shop, make_rule, communicate):

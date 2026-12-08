@@ -9,7 +9,7 @@ select → a listed value, multiselect → a list of listed values, url → http
 interpreted as HTML). A patch merges: a key set to `null` is removed.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -23,6 +23,9 @@ from django_leads.enums import AttributeEntity, AttributeKind
 from django_leads.models import AttributeDefinition, Channel, Company, Contact, Deal, ScoringProfile, StageRule
 
 TEXT_MAX_LENGTH = 2000
+# `Company.attribute_sources`: `{key: AUDIT_SOURCE}` for a value the audit filled; absent = a person's value.
+SOURCES = "attribute_sources"
+AUDIT_SOURCE = "audit"
 # A decimal string never longer than this: `1e999999999` would otherwise expand to a billion digits.
 NUMBER_MAX_DIGITS = 30
 SELECT_KINDS = frozenset({AttributeKind.SELECT, AttributeKind.MULTISELECT})
@@ -163,6 +166,16 @@ def apply_locked(
     rows = type(instance).objects.select_for_update().filter(pk=instance.pk)
     instance.attributes = apply(channel, entity, rows.values_list("attributes", flat=True).get(), patch)
     return instance.attributes
+
+
+def clear_sources(company: Company, keys: Iterable[str]) -> dict[str, str]:
+    """A person wrote `keys`: they are no longer the audit's (`Company.attribute_sources`), re-read under the lock of
+    the caller's transaction and set on the instance."""
+    keys = set(keys)
+    rows = Company.objects.select_for_update().filter(pk=company.pk)
+    stored = rows.values_list(SOURCES, flat=True).get()
+    company.attribute_sources = {key: source for key, source in stored.items() if key not in keys}
+    return company.attribute_sources
 
 
 def initial(channel: Channel, entity: str, values: dict[str, Any]) -> dict[str, Any]:

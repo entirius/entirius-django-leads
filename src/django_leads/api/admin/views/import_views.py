@@ -45,6 +45,12 @@ UPLOAD_SCHEMA = {
                 "description": 'JSON object {"<file column>": "<field key>" | "ignore"} (columns left out are '
                 "ignored); absent = the exact-name import.",
             },
+            "contact_mode": {
+                "type": "string",
+                "enum": ["phone", "ai", "personal"],
+                "default": "personal",
+                "description": "Contact mode of created companies; matched companies keep theirs.",
+            },
         },
         "required": ["file"],
     }
@@ -122,6 +128,7 @@ class ImportListView(AdminView):
             owner=owner,
             column_mapping=prepared.column_mapping,
             ignored_columns=prepared.ignored_columns,
+            contact_mode=options.contact_mode,
         )
         import_service.store_upload(batch.pk, prepared.content)
         transaction.on_commit(lambda: enqueue_import(batch.pk))

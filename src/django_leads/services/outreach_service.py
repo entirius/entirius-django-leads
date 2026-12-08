@@ -17,16 +17,27 @@ from django_communicator.services.communicate_service import LegalFooterRequired
 from django_utils.toolbox import ToolboxDisabledError
 
 from django_leads import settings as leads_settings
-from django_leads.enums import ActivityKind
+from django_leads.enums import CONTACT_MODE_BLOCK, ActivityKind, ContactMode
 from django_leads.models import Company, Contact
 from django_leads.services import activity_service, fact_service, recipient_service, sequence_note_service
 
 SKIPPED_TOOLBOX_DISABLED = "skipped: AI toolbox disabled"
+# The actor of a draft is its origin: a rule (`rule:<id>`) or the rotation (`system`) is automation, any other actor is
+# the person who asked for it. Automated drafts go only to `ai` companies (`contact_mode_service`).
+RULE_ACTOR_PREFIX = "rule:"
+ROTATION_ACTOR = "system"
+# The DRAFT Activity says whether the draft is automation (`True`) or a person's request (`False`); Activities written
+# before the flag fall back to `is_automated_actor`.
+AUTOMATED_KEY = "automated"
 CONTEXT_FIELDS = ("domain", "lead_type", "industry", "description", "platform", "hooks")
 
 
 def subject_ref(company: Company) -> str:
     return f"leads.Company:{company.pk}"
+
+
+def is_automated_actor(actor: str) -> bool:
+    return actor.startswith(RULE_ACTOR_PREFIX) or actor == ROTATION_ACTOR
 
 
 class NoLegalBasis(Exception):
@@ -41,21 +52,27 @@ class Blocked:
 
 
 def request_draft(
-    company: Company, contact: Contact, template_key: str, *, actor: str, thread: Thread | None = None
+    company: Company,
+    contact: Contact,
+    template_key: str,
+    *,
+    actor: str,
+    thread: Thread | None = None,
+    extra: dict | None = None,
 ) -> Message | Blocked | None:
-    """A reviewable draft for the contact; `Blocked` when the outreach gate refuses, None (Activity `skipped`) when
-    no legal footer can be built. The gate and `communicate()` share one short transaction on the locked company and
+    """A reviewable draft for the contact; `Blocked` when the outreach gate refuses (for an automated `actor` also a
+    company whose contact mode is not `ai`: `contact_mode`), None (Activity `skipped`) when no legal footer can be built. The gate and `communicate()` share one short transaction on the locked company and
     contact rows — an opt-out or `do_not_contact` either commits first (blocked) or waits for the draft commit.
     Raises `ToolboxDisabledError` (Activity `skipped: AI toolbox disabled`) for an AI template while the toolbox is
-    switched off."""
+    switched off. `extra` goes into the DRAFT Activity's data (a rule's A/B draw)."""
     try:
         with transaction.atomic():
             company, contact = _lock(company, contact)
-            reason = recipient_service.block_reason(contact)
+            reason = _mode_block(company, actor) or recipient_service.block_reason(contact)
             if reason:
                 return _blocked(company, contact, reason, actor)
-            message = _communicate(company, contact, template_key, thread)
-            _record_draft(company, contact, message, actor, template_key=template_key)
+            message = _communicate(company, contact, template_key, thread, automated=is_automated_actor(actor))
+            _record_draft(company, contact, message, actor, template_key=template_key, extra=extra)
     except (ClauseSetMissing, AgreementsChannel.DoesNotExist):
         return _skipped(company, contact, "skipped: no clause set", actor)
     except LegalFooterRequiredError:
@@ -72,6 +89,13 @@ def _lock(company: Company, contact: Contact) -> tuple[Company, Contact]:
     locked_contact = Contact.objects.select_for_update().get(pk=contact.pk, company=locked_company)
     locked_contact.company = locked_company
     return locked_company, locked_contact
+
+
+def _mode_block(company: Company, actor: str) -> str | None:
+    """Automation reaches only `ai` companies; a person's request works in every mode."""
+    if is_automated_actor(actor) and company.contact_mode != ContactMode.AI:
+        return CONTACT_MODE_BLOCK
+    return None
 
 
 def _blocked(company: Company, contact: Contact, reason: str, actor: str) -> Blocked:
@@ -112,7 +136,10 @@ def _sender_brand(company: Company) -> str:
     return company.attributes.get(leads_settings.LEADS_SENDER_BRAND_ATTRIBUTE, "")
 
 
-def _communicate(company: Company, contact: Contact, template_key: str, thread: Thread | None) -> Message:
+def _communicate(
+    company: Company, contact: Contact, template_key: str, thread: Thread | None, *, automated: bool
+) -> Message:
+    """`automated` marks a rule or rotation draft: communicator's daily draft quota counts only those."""
     return communicate(
         channel_idx=company.channel.idx,
         template_key=template_key,
@@ -125,6 +152,7 @@ def _communicate(company: Company, contact: Contact, template_key: str, thread: 
         mailbox_user_id=company.owner_id,  # the owner's mailbox, else the channel default
         mailbox_brand=_sender_brand(company),  # of the company's brand first
         subject_label=company.name,
+        automated=automated,
     )
 
 
@@ -157,6 +185,17 @@ class BlankMissing(dict):
 
     def __missing__(self, key: str) -> str:
         return ""
+
+
+def draft_context(company: Company, contact: Contact) -> dict:
+    """The values a real draft renders with: leads' context plus what communicator adds from the recipient (names
+    and `email`) — the prompt workbench previews on exactly this."""
+    return {**_context(company, contact), "email": contact.email}
+
+
+def language_code(company: Company, contact: Contact) -> str:
+    """The template language a draft to the contact asks for (the contact's, else the channel default)."""
+    return _language_code(company, contact)
 
 
 def _context(company: Company, contact: Contact) -> dict:
@@ -207,7 +246,13 @@ def _record_draft(
 ) -> None:
     """Activity `draft` (`draft <status>`, or the given text) with the message id; a suppressed message also
     `blocked`."""
-    data = {"message_id": message.pk, "status": message.status, "template_key": template_key, **(extra or {})}
+    data = {
+        "message_id": message.pk,
+        "status": message.status,
+        "template_key": template_key,
+        AUTOMATED_KEY: is_automated_actor(actor),
+        **(extra or {}),
+    }
     text = text or f"draft {message.status}"
     activity_service.record(company, ActivityKind.DRAFT, text, contact=contact, data=data, actor=actor)
     if message.status == MessageStatus.SUPPRESSED:

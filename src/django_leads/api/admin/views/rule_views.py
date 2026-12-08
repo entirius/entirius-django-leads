@@ -1,7 +1,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Admin API v2 — stage rules (CRUD) and their runs (read-only)."""
+"""Admin API v2 — stage rules (CRUD, A/B arms), their results per arm and their runs (read-only)."""
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -11,15 +11,21 @@ from rest_framework.response import Response
 
 from django_leads.api.admin.views._base import ERROR_RESPONSES, PAGE_PARAMETERS, AdminView, parse
 from django_leads.models import StageRule
-from django_leads.schemas.requests import RuleRequest, RuleRunListQuery, RuleUpdateRequest
-from django_leads.schemas.responses import RuleListResponse, RuleResponse, RuleRunListResponse, RuleRunResponse
-from django_leads.services import config_service
+from django_leads.schemas.requests import RuleRequest, RuleResultsQuery, RuleRunListQuery, RuleUpdateRequest
+from django_leads.schemas.responses import (
+    RuleListResponse,
+    RuleResponse,
+    RuleResultsResponse,
+    RuleRunListResponse,
+    RuleRunResponse,
+)
+from django_leads.services import ab_service, config_service
 
 _TAGS = ["Leads Rules"]
 
 
 def dump(rule: StageRule) -> dict:
-    return RuleResponse.model_validate(rule).model_dump(mode="json")
+    return RuleResponse.of(rule).model_dump(mode="json")
 
 
 def save(rule: StageRule, fields: dict) -> StageRule:
@@ -53,12 +59,14 @@ class RuleListView(AdminView):
         return Response(dump(rule), status=201)
 
 
-class RuleDetailView(AdminView):
+class _RuleView(AdminView):
     access_area = "leads.settings"
 
     def rule(self, channel_idx: str, pk: int) -> StageRule:
         return self.get_in(config_service.list_rules(self.channel(channel_idx)), pk, "Rule")
 
+
+class RuleDetailView(_RuleView):
     @extend_schema(tags=_TAGS, summary="One rule", responses={200: RuleResponse, **ERROR_RESPONSES})
     def get(self, request: Request, channel_idx: str, pk: int) -> Response:
         return Response(dump(self.rule(channel_idx, pk)))
@@ -76,6 +84,29 @@ class RuleDetailView(AdminView):
     def delete(self, request: Request, channel_idx: str, pk: int) -> Response:
         self.rule(channel_idx, pk).delete()
         return Response(status=204)
+
+
+class RuleResultsView(_RuleView):
+    @extend_schema(
+        tags=_TAGS,
+        operation_id="leads_rule_results",
+        summary="Results of a rule per A/B arm",
+        description="Per arm (current arms in rule order, then removed arms that were drawn): weight, draws and first "
+        "drafts by draw day, and communicator's results per template version of the threads the arm's drafts opened "
+        "(sent and replies by send day, rejections by review day). A rule without A/B has one arm. 400 when "
+        "date_from is after date_to.",
+        parameters=[
+            OpenApiParameter("date_from", str, description="First day, YYYY-MM-DD (inclusive)."),
+            OpenApiParameter("date_to", str, description="Last day, YYYY-MM-DD (inclusive)."),
+        ],
+        responses={200: RuleResultsResponse, **ERROR_RESPONSES},
+    )
+    def get(self, request: Request, channel_idx: str, pk: int) -> Response:
+        query = parse(RuleResultsQuery, request.query_params.dict())
+        rule = self.rule(channel_idx, pk)
+        arms = ab_service.results(rule, date_from=query.date_from, date_to=query.date_to)
+        body = RuleResultsResponse(rule_id=rule.pk, date_from=query.date_from, date_to=query.date_to, arms=arms)
+        return Response(body.model_dump(mode="json"))
 
 
 class RuleRunListView(AdminView):

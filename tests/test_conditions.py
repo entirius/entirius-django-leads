@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from django_leads.enums import ActivityKind, AttributeEntity, AttributeKind, RuleOutcome, RuleTrigger
+from django_leads.enums import ActivityKind, AttributeEntity, AttributeKind, ContactMode, RuleOutcome, RuleTrigger
 from django_leads.models import Activity, Company, RuleRun
 from django_leads.services import (
     attribute_service,
@@ -20,7 +20,7 @@ from django_leads.services import (
 )
 from tests.conftest import api_url
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("ai_companies")]
 
 SIZES = [{"value": "micro", "label": "Micro"}, {"value": "big", "label": "Big"}]
 FIELDS = {
@@ -152,7 +152,7 @@ def test_imported_select_attribute_drives_a_rule_for_matching_companies_only(cha
     content = "\n".join(
         [header, "A,a-shop.pl,jan@a-shop.pl,legitimate_interest,micro", "B,b-shop.pl,ola@b-shop.pl,consent,big"]
     )
-    batch = import_service.create_batch(channel, "leads.csv", len(content), "test")
+    batch = import_service.create_batch(channel, "leads.csv", len(content), "test", contact_mode=ContactMode.AI)
     import_service.run_content(batch, content)
     rule = make_rule(require_hooks=False)
     config_service.save_rule(rule, {"conditions": [{"field": "attr.size", "op": "in", "value": ["micro"]}]})

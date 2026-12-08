@@ -13,7 +13,6 @@ from django_leads.enums import ActivityKind, LeadSource
 from django_leads.models import Activity, Company, Contact, Stage
 from django_leads.services import activity_service, retention_service
 from django_leads.signals import contact_anonymised
-from django_leads.tasks import anonymise_inactive
 from django_leads.utils.emails import anonymised_address, email_hash
 
 pytestmark = pytest.mark.django_db
@@ -47,7 +46,7 @@ def test_L16_inactive_contact_anonymised_company_and_stats_kept(company, django_
     Company.objects.filter(pk=company.pk).update(hooks=[{"challenge": "c"}], rotation_count=1)
     age(company)
     with django_capture_on_commit_callbacks(execute=True):
-        counts = anonymise_inactive(as_of=timezone.now().isoformat())
+        counts = retention_service.anonymise_inactive(timezone.now())
     contact.refresh_from_db()
     company.refresh_from_db()
     assert counts == {"default-europe": 1}
@@ -67,7 +66,7 @@ def test_L16_won_company_contact_untouched(company):
     company.save(update_fields=["stage"])
     age(company)
     assert not retention_service.select_inactive_contacts(company.channel, as_of=timezone.now()).exists()
-    anonymise_inactive()
+    retention_service.anonymise_inactive(timezone.now())
     contact.refresh_from_db()
     assert contact.email == "stale@example-stale.test" and contact.anonymised_at is None
 
@@ -260,7 +259,7 @@ def test_L16_retention_anonymised_address_blocks_reimport(company, django_captur
     stale_contact(company)
     age(company)
     with django_capture_on_commit_callbacks(execute=True):
-        anonymise_inactive(as_of=timezone.now().isoformat())
+        retention_service.anonymise_inactive(timezone.now())
 
     batch = run(company.channel, csv_of("Stale,example-stale.test,,,,Stale,Again,STALE@example-stale.test,,,consent,"))
 

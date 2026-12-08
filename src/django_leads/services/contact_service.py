@@ -32,6 +32,7 @@ from django_leads.services import (
 from django_leads.services.company_service import ATTRIBUTES, fill_empty
 from django_leads.services.outreach_service import subject_ref
 from django_leads.utils.emails import normalize_email
+from django_leads.utils.phones import normalize_phone
 
 FILL_FIELDS = ("first_name", "last_name", "job_title", "phone", "language")
 EDITABLE_FIELDS = frozenset(
@@ -60,19 +61,26 @@ def build_contact(company: Company, row: dict[str, Any]) -> Contact:
 
 
 def find_contact(company: Company, row: dict[str, Any]) -> Contact | None:
-    """By email; a contact without email is matched by its name within the company."""
+    """By email; a contact without email is matched by its name within the company, one without a name by its
+    phone (`normalize_phone`: `+48 600-000-001` = `0048600000001`)."""
     email = normalize_email(row.get("email", ""))
     if email:
         return Contact.objects.filter(company=company, email=email).first()
     names = {"first_name__iexact": row.get("first_name", ""), "last_name__iexact": row.get("last_name", "")}
-    return Contact.objects.filter(company=company, email="", **names).first()
+    if any(names.values()):
+        return Contact.objects.filter(company=company, email="", **names).first()
+    phone = normalize_phone(row.get("phone", ""))
+    if not phone:
+        return None
+    unnamed = Contact.objects.filter(company=company, email="", first_name="", last_name="").exclude(phone="")
+    return next((contact for contact in unnamed.order_by("pk") if normalize_phone(contact.phone) == phone), None)
 
 
 def upsert_contact(company: Company, row: dict[str, Any]) -> tuple[Contact, bool]:
     """Race-safe: the insert runs in a savepoint; a concurrent insert of the same email is re-read and merged."""
     contact = find_contact(company, row)
     if contact is None:
-        erased_address_service.ensure_not_erased(row.get("email", ""))
+        erased_address_service.ensure_not_erased(row.get("email", ""), row.get("phone", ""))
         try:
             with transaction.atomic():
                 contact = build_contact(company, row)
@@ -130,8 +138,9 @@ def admin_consent_ref(actor: str, basis: str | None, consent_ref: str | None) ->
 
 
 def create_contact(company: Company, row: dict[str, Any], *, actor: str, consent_ref: str | None = None) -> Contact:
-    """Attributes are cleaned with required keys enforced (`InvalidAttribute`)."""
-    erased_address_service.ensure_not_erased(row.get("email", ""))
+    """Attributes are cleaned with required keys enforced (`InvalidAttribute`); an erased address or phone raises
+    `AddressErased`."""
+    erased_address_service.ensure_not_erased(row.get("email", ""), row.get("phone") or "")
     attributes = attribute_service.initial(company.channel, AttributeEntity.CONTACT, row.get(ATTRIBUTES) or {})
     contact = build_contact(company, {**row, ATTRIBUTES: attributes})
     contact.is_primary = bool(row.get("is_primary"))
