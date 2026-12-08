@@ -36,12 +36,13 @@ from django_leads.connectors.csv import (  # noqa: F401 — `parse_rows` kept im
     CsvConnector,
     parse_rows,
 )
-from django_leads.enums import UNKNOWN_LEAD_TYPE, ActivityKind, AttributeEntity, ImportStatus, LeadSource
+from django_leads.enums import UNKNOWN_LEAD_TYPE, ActivityKind, AttributeEntity, ContactMode, ImportStatus, LeadSource
 from django_leads.models import Activity, AttributeDefinition, Channel, Company, Contact, ImportBatch, Stage
 from django_leads.services import (
     activity_service,
     attribute_service,
     company_service,
+    contact_mode_service,
     contact_service,
     erased_address_service,
     lead_type_service,
@@ -51,6 +52,7 @@ from django_leads.services import (
 from django_leads.signals import stage_entered
 from django_leads.utils.domains import email_domain, registrable_domain
 from django_leads.utils.emails import normalize_email
+from django_leads.utils.phones import normalize_phone
 
 logger = logging.getLogger(__name__)
 
@@ -84,8 +86,10 @@ def create_batch(
     owner: AbstractBaseUser | None = None,
     column_mapping: list[dict] | None = None,
     ignored_columns: list[str] | None = None,
+    contact_mode: str = ContactMode.PERSONAL,
 ) -> ImportBatch:
-    """`owner` (an assignable user, `owner_service.resolve_owner`) goes to created and to unowned matched companies.
+    """`owner` (an assignable user, `owner_service.resolve_owner`) goes to created and to unowned matched companies;
+    `contact_mode` only to created ones (a matched company keeps its mode).
     An import with a column mapping notes it and its ignored columns here; the run then finds no unknown header."""
     return ImportBatch.objects.create(
         channel=channel,
@@ -96,15 +100,20 @@ def create_batch(
         owner=owner,
         column_mapping=column_mapping or [],
         ignored_columns=ignored_columns or [],
+        contact_mode=contact_mode,
     )
 
 
 def announce_created(batch: ImportBatch, companies: list[Company]) -> None:
-    """With `run_rules`, every created company enters its first stage: `stage_entered` once the chunk commits. A
-    rolled-back chunk or savepoint discards the callback, so nothing fires for rows that were not written."""
-    if not batch.run_rules or not companies:
+    """Once the chunk commits: with `run_rules`, every created company enters its first stage (`stage_entered`); a
+    batch in contact mode `ai` hands every created company over (`contact_mode_ai` rules, like a switch to `ai`). A
+    rolled-back chunk or savepoint discards the callbacks, so nothing fires for rows that were not written."""
+    if not companies:
         return
-    transaction.on_commit(lambda: _enter_first_stage(batch, companies))
+    if batch.run_rules:
+        transaction.on_commit(lambda: _enter_first_stage(batch, companies))
+    if batch.contact_mode == ContactMode.AI:
+        transaction.on_commit(lambda: contact_mode_service.hand_over_imported(batch, companies))
 
 
 def _enter_first_stage(batch: ImportBatch, companies: list[Company]) -> None:
@@ -309,7 +318,7 @@ def normalise_row(
         "attributes": _row_attributes(raw.get("attributes") or {}, lookups.company_attributes, warnings),
     }
     _check_lengths(Company, company)
-    if not (email or raw["first_name"] or raw["last_name"]):
+    if not (email or raw["first_name"] or raw["last_name"] or raw["phone"]):
         return company, None
     return company, _contact_row(raw, email, legal_basis, lookups, warnings)
 
@@ -339,7 +348,7 @@ def _row_lead_type(raw: dict[str, str], lead_types: frozenset[str]) -> str:
 def _contact_row(
     raw: dict[str, str], email: str, legal_basis: str | None, lookups: Lookups, warnings: list[str]
 ) -> dict:
-    """A contact without email is kept when it has a name (L-08)."""
+    """A contact without email is kept when it has a name (L-08) or a phone."""
     contact = {key: raw[key] for key in ("first_name", "last_name", "job_title", "phone")}
     _check_lengths(Contact, {**contact, "email": email})
     language = lookups.languages.get(raw["language"].lower())
@@ -380,9 +389,14 @@ def _check_lengths(model: type[Model], values: dict[str, Any]) -> None:
             raise SkipRow(f"too_long:{name}")
 
 
-def contact_key(domain: str, email: str, first_name: str, last_name: str) -> tuple[str, str]:
-    """Dedup key within a chunk: the email, or the name for a contact without email."""
-    return domain, email or f"name:{first_name.casefold()} {last_name.casefold()}"
+def contact_key(domain: str, email: str, first_name: str, last_name: str, phone: str = "") -> tuple[str, str]:
+    """Dedup key within a chunk: the email, the name for a contact without email, the phone (normalised) for one with
+    neither."""
+    if email:
+        return domain, email
+    if first_name or last_name:
+        return domain, f"name:{first_name.casefold()} {last_name.casefold()}"
+    return domain, f"phone:{normalize_phone(phone)}"
 
 
 def _apply_alone(batch: ImportBatch, line: int, company_row: dict, contact_row: dict | None) -> tuple[int, str, str]:
@@ -399,6 +413,7 @@ def _apply_alone(batch: ImportBatch, line: int, company_row: dict, contact_row: 
 
 
 def _upsert_row(batch: ImportBatch, line: int, company_row: dict, contact_row: dict | None) -> tuple[int, str, str]:
+    company_row = {**company_row, company_service.CONTACT_MODE: batch.contact_mode}
     company, created = company_service.upsert_company(batch.channel, company_row)
     if owner_service.adopt(company, batch.owner_id):
         company.save(update_fields=[owner_service.OWNER, "modified_at"])
@@ -460,14 +475,19 @@ class _ChunkWriter:
         return self._without_erased(prepared)
 
     def _without_erased(self, prepared: list[tuple[int, dict, dict | None]]) -> list[tuple[int, dict, dict | None]]:
-        """A row whose email was erased or anonymised is skipped whole — no company, no contact (one select)."""
-        erased = erased_address_service.erased_emails(
-            contact_row["email"] for _, _, contact_row in prepared if contact_row
+        """A row whose email was erased or anonymised is skipped whole — no company, no contact; a row whose phone was
+        erased (a GDPR erasure) keeps its company without the contact, warning `erased_phone` (one select)."""
+        contacts = [contact_row for _, _, contact_row in prepared if contact_row]
+        erased, phones = erased_address_service.erased_contacts(
+            [row["email"] for row in contacts], [row["phone"] for row in contacts]
         )
         kept = []
         for line, company_row, contact_row in prepared:
             if contact_row and contact_row["email"] in erased:
                 self.skipped.append((line, "skipped", erased_address_service.SKIP_REASON))
+            elif contact_row and normalize_phone(contact_row["phone"]) in phones:
+                self.warned.setdefault(line, []).append(erased_address_service.PHONE_WARNING)
+                kept.append((line, company_row, None))
             else:
                 kept.append((line, company_row, contact_row))
         return kept
@@ -483,7 +503,9 @@ class _ChunkWriter:
         by_email = Q(email__in=emails - {""}) | Q(email="")
         contacts = Contact.objects.select_for_update().filter(by_email, company__in=list(by_id))
         found = contacts if by_id and emails else []
-        self.contacts = {contact_key(by_id[c.company_id].domain, c.email, c.first_name, c.last_name): c for c in found}
+        self.contacts = {
+            contact_key(by_id[c.company_id].domain, c.email, c.first_name, c.last_name, c.phone): c for c in found
+        }
 
     def apply(self, line: int, company_row: dict, contact_row: dict | None) -> None:
         company, created = self._company(company_row)
@@ -512,13 +534,14 @@ class _ChunkWriter:
         company = self.companies.get(row["domain"])
         if company is not None:
             return company, False
+        row = {**row, company_service.CONTACT_MODE: self.batch.contact_mode}
         company = company_service.build_company(self.batch.channel, row, self.lookups.stage)
         self.companies[row["domain"]] = company
         self.new.append(company)
         return company, True
 
     def _contact(self, company: Company, row: dict, filled: list[str]) -> Contact:
-        key = contact_key(company.domain, row["email"], row["first_name"], row["last_name"])
+        key = contact_key(company.domain, row["email"], row["first_name"], row["last_name"], row["phone"])
         contact = self.contacts.get(key)
         if contact is None:
             contact = self.contacts[key] = contact_service.build_contact(company, row)

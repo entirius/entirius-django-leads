@@ -18,9 +18,16 @@ from django.db.models import Count, F, Q, QuerySet
 from django.utils import timezone
 from django_regional.models import Currency
 
-from django_leads.enums import ActivityKind, AttributeEntity, DealStageKind
+from django_leads.enums import ActivityKind, AttributeEntity, ContactMode, DealStageKind
 from django_leads.models import Channel, Company, Deal, DealStage
-from django_leads.services import activity_service, attribute_service, deal_stage_service, owner_service, task_bridge
+from django_leads.services import (
+    activity_service,
+    attribute_service,
+    contact_mode_service,
+    deal_stage_service,
+    owner_service,
+    task_bridge,
+)
 from django_leads.signals import deal_stage_changed
 from django_leads.utils.refs import deal_ref
 
@@ -91,7 +98,8 @@ def default_owner(company: Company, user: AbstractBaseUser) -> AbstractBaseUser 
 @transaction.atomic
 def create(company: Company, fields: dict[str, Any], *, owner: AbstractBaseUser | None, actor: str) -> Deal:
     """A deal in the channel's first open stage (`MissingDealStage` without one); currency defaults to the
-    channel's. Activity `deal` "deal opened: <title>" on the company timeline."""
+    channel's. Activity `deal` "deal opened: <title>" on the company timeline. A deal means a person is talking: the
+    company switches to contact mode `personal` (automation stops)."""
     channel = company.channel
     stage = deal_stage_service.first_of_kind(channel, DealStageKind.OPEN)
     deal = Deal(channel=channel, company=company, stage=stage, stage_entered_at=timezone.now(), owner=owner)
@@ -101,6 +109,7 @@ def create(company: Company, fields: dict[str, Any], *, owner: AbstractBaseUser 
     _assign(deal, values)
     deal.save()
     _record(deal, f"deal opened: {deal.title}", actor, event="deal_opened")
+    contact_mode_service.set_mode(company, ContactMode.PERSONAL, actor=actor)
     return deal
 
 

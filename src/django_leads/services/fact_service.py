@@ -10,7 +10,14 @@ names (kind, label, options) for validation at save and for the CMS. An attribut
 
 from typing import Any
 
-from django_leads.enums import UNKNOWN_LEAD_TYPE, AttributeEntity, AttributeKind, ScoreSegment
+from django_leads.enums import (
+    UNKNOWN_LEAD_TYPE,
+    ActivityKind,
+    AttributeEntity,
+    AttributeKind,
+    ContactMode,
+    ScoreSegment,
+)
 from django_leads.models import AttributeDefinition, Channel, Company, Contact, Stage
 from django_leads.services import attribute_service, lead_type_service
 
@@ -25,9 +32,13 @@ BUILTIN_KINDS: dict[str, str] = {
     "stage": AttributeKind.SELECT,
     "hooks_count": AttributeKind.NUMBER,
     "emails_count": AttributeKind.NUMBER,
+    "phones_count": AttributeKind.NUMBER,
     "rotation_count": AttributeKind.NUMBER,
     "score_points": AttributeKind.NUMBER,
     "score_segment": AttributeKind.SELECT,
+    "contact_mode": AttributeKind.SELECT,
+    "sent_count": AttributeKind.NUMBER,
+    "has_reply": AttributeKind.BOOL,
 }
 
 
@@ -67,7 +78,7 @@ def field_map(channel: Channel) -> dict[str, dict[str, Any]]:
 
 
 def _builtins(company: Company) -> dict[str, Any]:
-    emails = company.contacts.filter(anonymised_at__isnull=True).exclude(email="")
+    contacts = company.contacts.filter(anonymised_at__isnull=True)
     return {
         "lead_type": company.lead_type,
         "industry": company.industry,
@@ -76,10 +87,14 @@ def _builtins(company: Company) -> dict[str, Any]:
         "origin": company.origin,
         "stage": company.stage.key,
         "hooks_count": len(company.hooks or []),
-        "emails_count": emails.count(),
+        "emails_count": contacts.exclude(email="").count(),
+        "phones_count": contacts.exclude(phone="").count(),
         "rotation_count": company.rotation_count,
         "score_points": company.score_points,
         "score_segment": company.score_segment,
+        "contact_mode": company.contact_mode,
+        "sent_count": company.activities.filter(kind=ActivityKind.SENT).count(),
+        "has_reply": company.activities.filter(kind=ActivityKind.REPLY).exists(),
     }
 
 
@@ -100,6 +115,7 @@ def _builtin_options(channel: Channel) -> dict[str, list[dict[str, str]]]:
         ],
         "stage": [{"value": stage.key, "label": stage.label} for stage in stages],
         "score_segment": [{"value": value, "label": label} for value, label in ScoreSegment.choices],
+        "contact_mode": [{"value": value, "label": label} for value, label in ContactMode.choices],
     }
 
 

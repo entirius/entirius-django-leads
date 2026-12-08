@@ -13,7 +13,7 @@ from django_leads.models import Contact
 from django_leads.services import company_service, contact_service
 from django_leads.signals.communicator_receivers import on_recipient_check
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("ai_companies")]
 
 EWA = "ewa@solo-shop.test"
 

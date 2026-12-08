@@ -51,7 +51,7 @@ from django_leads.services import (
 from django_leads.signals import communicator_receivers
 from django_leads.utils.prompts import DATA_INSTRUCTIONS, render_prompt
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("ai_companies")]
 
 ANALYSIS = {
     "hooks": [{"challenge": f"c{n}", "business_cost": f"b{n}"} for n in range(3)],
@@ -480,6 +480,18 @@ def test_company_skipped_sets_do_not_contact(shop, django_capture_on_commit_call
         communicator_signals.company_skipped.send(sender=None, subject_ref=f"leads.Company:{shop.pk}", message=None)
     shop.refresh_from_db()
     assert shop.do_not_contact and messages(shop, ActivityKind.BLOCKED) == ["skipped by reviewer"]
+
+
+def test_message_skipped_records_the_reason(shop, django_capture_on_commit_callbacks):
+    ref = f"leads.Company:{shop.pk}"
+    message = SimpleNamespace(pk=7, thread=SimpleNamespace(subject_ref=ref))
+    with django_capture_on_commit_callbacks(execute=True):
+        communicator_signals.message_skipped.send(
+            sender=None, message=message, subject_ref=ref, reason="off_tone", note="too pushy"
+        )
+    activity = shop.activities.get(kind=ActivityKind.SKIPPED)
+    assert activity.message == "draft rejected: off_tone"
+    assert activity.data == {"message_id": 7, "reason": "off_tone", "note": "too pushy"}
 
 
 @pytest.mark.parametrize("ref", ["pim.Product:1", "leads.Company:abc", "leads.Company:1 ", ""])

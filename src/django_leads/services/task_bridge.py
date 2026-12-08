@@ -9,11 +9,13 @@ Without django_todo installed every call is a no-op: nothing is created, cancell
 
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from django.apps import apps
-from django.db.models import Count
+from django.db.models import Count, Q
+from django.db.models.functions import TruncDate
 
 from django_leads.models import Company, Contact
 from django_leads.services import owner_service
@@ -124,3 +126,54 @@ def open_counts(channel_idx: str, subject_refs: list[str]) -> dict[str, int]:
     tasks = Task.objects.filter(channel_idx=channel_idx, subject_ref__in=subject_refs, status=Status.OPEN)
     rows = tasks.values("subject_ref").annotate(open=Count("id")).order_by()
     return {row["subject_ref"]: row["open"] for row in rows}
+
+
+# Team activity counts per (username, channel-local day).
+DayCounts = dict[tuple[str, date], dict[str, int]]
+
+
+def team_counts(channel_idx: str, span: tuple[datetime, datetime], zone: ZoneInfo) -> DayCounts:
+    """Tasks of the channel per person and local day in `span` (start inclusive, end exclusive): `calls` = phone
+    tasks done with a call result or an outcome (rows before call results have only the note; the CMS's "Log call"
+    creates one done), `tasks_done` = every other task done, both by
+    `done_by`; `meetings` = meeting tasks created, by `created_by`. Two GROUP BY queries; {} without django_todo."""
+    if not available():
+        return {}
+    from django_todo.enums import Kind, Status
+    from django_todo.models import Task
+
+    tasks = Task.objects.filter(channel_idx=channel_idx)
+    logged = ~Q(outcome="")
+    if any(field.name == "result" for field in Task._meta.get_fields()):  # django_todo 0.2.0+
+        logged |= ~Q(result="")
+    call = Q(kind=Kind.PHONE) & logged
+    done = _per_day(tasks.filter(status=Status.DONE), "done_by", "done_at", span, zone)
+    done = done.annotate(calls=Count("pk", filter=call), done=Count("pk")).values_list(
+        "done_by", "day", "calls", "done"
+    )
+    meetings = _per_day(tasks.filter(kind=Kind.MEETING), "created_by", "created_at", span, zone)
+    meetings = meetings.annotate(count=Count("pk")).values_list("created_by", "day", "count")
+    counts: DayCounts = {}
+    for name, day, calls, total in done:
+        counts.setdefault((name, day), {}).update(calls=calls, tasks_done=total - calls)
+    for name, day, count in meetings:
+        counts.setdefault((name, day), {})["meetings"] = count
+    return counts
+
+
+def call_results(channel_idx: str, span: tuple[datetime, datetime], zone: ZoneInfo) -> DayCounts:
+    """Done phone tasks per person, local day and call result (`{(username, day): {result: n}}`); {} without
+    django_todo or with one before call results."""
+    if not available():
+        return {}
+    try:
+        from django_todo.services.report_service import phone_results_per_person_day
+    except ImportError:
+        return {}
+    return phone_results_per_person_day(channel_idx, span, zone)
+
+
+def _per_day(tasks: Any, user_field: str, at_field: str, span: tuple[datetime, datetime], zone: ZoneInfo) -> Any:
+    bounds = {f"{at_field}__gte": span[0], f"{at_field}__lt": span[1]}
+    rows = tasks.filter(**bounds).exclude(**{user_field: ""}).annotate(day=TruncDate(at_field, tzinfo=zone))
+    return rows.order_by().values(user_field, "day")

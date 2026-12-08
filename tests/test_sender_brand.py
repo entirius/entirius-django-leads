@@ -100,14 +100,14 @@ def test_compose_passes_owner_and_brand_to_communicator(admin_api, shop):
 
 def test_bulk_sets_and_clears_an_attribute_counting_only_changes(admin_api, channel, brand_attribute):
     has, lacks = new_company(channel, "a.test", attributes={KEY: "acme"}), new_company(channel, "b.test")
-    assert bulk(admin_api, [has.pk, lacks.pk], "acme").json() == {"updated": 1}
+    assert bulk(admin_api, [has.pk, lacks.pk], "acme").json() == {"updated": 1, "skipped": 1, "failed": []}
     assert dict(Company.objects.values_list("domain", "attributes")) == {
         "a.test": {KEY: "acme"},
         "b.test": {KEY: "acme"},
     }
-    assert bulk(admin_api, [has.pk, lacks.pk], None).json() == {"updated": 2}
+    assert bulk(admin_api, [has.pk, lacks.pk], None).json() == {"updated": 2, "skipped": 0, "failed": []}
     assert not Company.objects.exclude(attributes={}).exists()
-    assert bulk(admin_api, [has.pk], "").json() == {"updated": 0}
+    assert bulk(admin_api, [has.pk], "").json() == {"updated": 0, "skipped": 1, "failed": []}
 
 
 def test_bulk_keeps_the_other_attributes_of_a_company(admin_api, channel, brand_attribute):

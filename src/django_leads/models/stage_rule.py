@@ -18,7 +18,11 @@ class StageRule(BaseModel):
         "django_leads.Stage", on_delete=models.CASCADE, null=True, blank=True, related_name="rules"
     )
     action = models.CharField(max_length=16, choices=RuleAction.choices, default=RuleAction.COMMUNICATE)
+    # The first arm's template (the single-template shape of the API); `arms` is what a run draws from.
     template_key = models.CharField(max_length=128, blank=True, default="")
+    # A/B of a `communicate` rule: `[{template_key, weight}]`, 1 to 5 arms; one arm = no A/B. Kept in step with
+    # `template_key` by `ab_service.normalise` (config_service); a run draws per company once (`RuleDraw`).
+    arms = models.JSONField(default=list, blank=True)
     contact_strategy = models.CharField(max_length=16, choices=ContactStrategy.choices, default=ContactStrategy.PRIMARY)
     require_hooks = models.BooleanField(default=True)
     require_email = models.BooleanField(default=True)

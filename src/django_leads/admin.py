@@ -57,10 +57,13 @@ class ContactInline(admin.TabularInline):
 class CompanyAdmin(admin.ModelAdmin):
     """Stage changes go through the API transition (timeline + signal) — read-only here, like hooks."""
 
-    list_display = ("name", "domain", "channel", "stage", "source", "do_not_contact", "last_activity_at")
-    list_filter = ("channel", "stage", "source", "do_not_contact")
+    list_display = (
+        "name", "domain", "channel", "stage", "source", "contact_mode", "do_not_contact", "last_activity_at"
+    )  # fmt: skip
+    list_filter = ("channel", "stage", "source", "contact_mode", "do_not_contact")
     search_fields = ("name", "domain")
-    # `do_not_contact` has one writer (`company_service.set_do_not_contact`, which also suppresses the domain).
+    # `do_not_contact` has one writer (`company_service.set_do_not_contact`, which also suppresses the domain),
+    # `contact_mode` too (`contact_mode_service`, which stops automation or starts the handover).
     readonly_fields = (
         "domain",
         "stage",
@@ -69,6 +72,8 @@ class CompanyAdmin(admin.ModelAdmin):
         "customer_uid",
         "last_activity_at",
         "do_not_contact",
+        "contact_mode",
+        "contact_mode_changed_at",
     )
     inlines = [ContactInline]
 

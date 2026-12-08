@@ -86,13 +86,14 @@ the beat schedule — the package registers none.
 |---|---|---|
 | `django_leads.import_csv` | `POST imports/`, `leads_import_csv` without `--sync` | — |
 | `django_leads.import_form_lead` | contact_forms bridge after an `OperationalError` | — |
-| `django_leads.evaluate_rules` | `stage_entered` receiver | — |
+| `django_leads.evaluate_rules` | `stage_entered` receiver; a switch of the contact mode to `ai` (`contact_mode_ai` rules) | — |
 | `django_leads.analyse_intel` | siteintel `report_ready` receiver | — |
 | `django_leads.rotate_thread` | communicator `sequence_finished` receiver | — |
 | `django_leads.fail_stale_import_batches` | beat | every 10 minutes |
 | `django_leads.retry_failed_analyses` | beat | every 10 minutes |
 | `django_leads.rotate_unresponsive` | beat | daily |
-| `django_leads.anonymise_inactive` | beat | daily |
+| `django_leads.draft_waiting` | beat | hourly at minute 1 — drafts the runs waiting for the daily draft quota; minute 1 also catches the start of the channel-local day (whole-hour time zones) |
+| `django_leads.anonymise_inactive` | beat | daily — per channel its retention cadence: the quarterly batch and the warning 14 days before it, or continuous anonymisation |
 
 ```python
 CELERY_BEAT_SCHEDULE = {
@@ -100,6 +101,7 @@ CELERY_BEAT_SCHEDULE = {
     "leads-retry-analyses": {"task": "django_leads.retry_failed_analyses", "schedule": 600},
     "leads-rotate-unresponsive": {"task": "django_leads.rotate_unresponsive", "schedule": crontab(hour=5, minute=0)},
     "leads-anonymise-inactive": {"task": "django_leads.anonymise_inactive", "schedule": crontab(hour=4, minute=0)},
+    "leads-draft-waiting": {"task": "django_leads.draft_waiting", "schedule": crontab(minute=1)},
 }
 ```
 

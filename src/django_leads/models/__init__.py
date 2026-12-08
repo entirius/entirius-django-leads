@@ -15,6 +15,7 @@ from django_leads.models.erased_address import ErasedAddress
 from django_leads.models.import_batch import ImportBatch
 from django_leads.models.lead_type import LeadType
 from django_leads.models.recipient_pick_profile import RecipientPickProfile
+from django_leads.models.rule_draw import RuleDraw
 from django_leads.models.rule_run import RuleRun
 from django_leads.models.scoring_profile import ScoringProfile
 from django_leads.models.stage import Stage
@@ -35,6 +36,7 @@ __all__ = [
     "ImportBatch",
     "LeadType",
     "RecipientPickProfile",
+    "RuleDraw",
     "RuleRun",
     "ScoringProfile",
     "Stage",

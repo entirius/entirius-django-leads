@@ -1,5 +1,148 @@
 # Changelog
 
+## [Unreleased]
+
+- **Behaviour change: automation works only `ai` companies.** `Company.contact_mode` (`phone` / `ai` / `personal`,
+  migration `0020_contact_mode`) says who works a company. **Every existing company becomes `personal`, so automation
+  stops for all of them until they are set to `ai`.** Automation is the rule actions `request_audit` and `communicate`
+  (both triggers), rotation, automatic retries of failed drafts and sequence follow-ups: for a company that is not
+  `ai` each refuses with one `blocked: contact_mode` timeline entry (rule runs end `blocked`, rotation closes the
+  thread's claim). `score` runs in every mode. A person's action works in every mode: hand-written mail, the manual
+  `communicate/` and `request-audit/` endpoints. communicator's `recipient_check` and `draft_retry_requested` refuse
+  only automated messages (a follow-up, or a draft whose first version a rule, the rotation or communicator itself
+  made — e.g. a referral request); a draft a person asked for and a hand-written mail are never refused. The
+  `blocked: contact_mode` entry of `recipient_check` is written only when the message is on its way (approved,
+  scheduled, sending), never on a read of the approval list. A DRAFT timeline entry carries `automated: true|false`;
+  older entries without it are judged by their actor. The new receiver of communicator's `follow_up_requested`
+  refuses follow-ups for a company that is not `ai` (communicator stops the sequence); its own errors propagate
+  (communicator sends the signal robustly and skips the tick). **Release order:** needs the communicator release that
+  sends `follow_up_requested`. `contact_mode` columns have a database default (`personal`), so workers of the
+  previous release can still insert during a rolling deploy.
+- **The handover: switching to `ai`.** A new rule trigger `contact_mode_ai` ("Contact mode became AI", no stage) runs
+  in the worker once the switch commits, from any open stage, so a company enters the mail queue (audit, then a draft
+  in review) without a status change. It is skipped (timeline `handover skipped: <reason>`) when the stage is not of
+  kind `open`, the channel has no active `contact_mode_ai` rule, a conversation is in progress (an unsent outbound
+  message, or a running or paused sequence in one of the company's threads: `conversation_in_progress`) or a
+  conversation exists (a reply in any thread, or an outbound message sent within the last 30 days,
+  `CONVERSATION_RECENT_DAYS`: `conversation_exists`; a person decides then). The worker checks again on the locked
+  row: a handover overtaken by a later switch is skipped `handover mode_changed`, one whose company a person wrote to
+  in the meantime `handover <reason>`. A run whose draft a switch away from `ai` withdrew (`RuleRun.withdrawn_at`)
+  no longer counts for the rule's cooldown, so `ai` → `personal` → `ai` drafts again. Companies an `ai` import creates
+  and companies created as `ai` by hand go through the same handover (event `contact_mode_ai:import:<batch>:…`, a
+  timeline note `contact mode: ai (import)`) once the chunk commits. The `intel_ready` event now carries the time of
+  the last mode change, so a reused fresh audit fires its rules again after a handover (before, a run of the same
+  audit — even a refused one — stopped them).
+- **Switching away from `ai`** stops the running and paused sequences of the company's threads (`manual`) and
+  withdraws its unsent automated drafts (`rejected`, reason `contact mode changed`); sent mail and a person's drafts
+  are left alone; an approved automated message is refused at delivery. One timeline entry `automation stopped`.
+  **Opening a deal switches the company to `personal`.** Every mode change is a timeline note
+  `contact mode: <from> -> <to>` with the actor.
+- **Where the mode is set.** `POST companies/` `contact_mode` (default `personal`; `ai` starts the handover), `PATCH
+  companies/<id>/` `contact_mode`, `POST companies/bulk-contact-mode/` `{company_ids (≤ 200), contact_mode}` →
+  `{updated}`, import option `contact_mode` (multipart, default `personal`; `ImportBatch.contact_mode`) for the
+  companies an import creates — a matched company keeps its mode; `leads_import_csv --contact-mode`. Form leads are
+  `personal`. Company responses carry `contact_mode` and `contact_mode_changed_at`.
+- **Phone work.** The company list filters `contact_mode=<mode>[,<mode>…]` and `has_phone=true|false` (a contact with
+  a phone); company responses carry `phone` (the primary contact's, else the oldest contact's with one). New facts for
+  conditions and scoring: `contact_mode` (select), `phones_count`, `sent_count` (sent mails) and `has_reply`.
+  **Import:** a row with a phone and no name or e-mail now creates a phone-only contact, matched again by its
+  normalised phone (digits; a leading `+` or `00` kept as the country code), never duplicated on a re-import. A
+  contact erased on a GDPR request leaves its phone in the erased-address memory (an HMAC keyed by `SECRET_KEY`, never
+  the number; retention anonymisation remembers no phone): an import row with that phone keeps its company and drops
+  only the contact (batch warning `erased_phone`); a contact write with it is refused like an erased e-mail
+  (`erased_address`). Rotating `SECRET_KEY` forgets the remembered phones.
+- **Behaviour change: one draft per company and trigger.** Of several active `communicate` rules that match one
+  company on one event, only the first by rule order writes; the others end `skipped` with
+  `superseded_by_rule:<id>` (timeline `skipped: superseded_by_rule:<id>`). A rule that drafted nothing (blocked,
+  skipped, failed) does not supersede the next. `request_audit` and `score` rules are unaffected; the contact-mode
+  gate comes first. Before, every matching rule drafted its own mail.
+- **A/B in a rule.** A `communicate` rule holds up to 5 arms `{template_key, weight}` (`arms` on `POST/PATCH rules/`,
+  weights 1–1000, keys unique and existing in the channel's communicator templates; `template_key` alone is one arm
+  and stays the first arm's key). Each company draws its arm once by weight; the draw (`RuleDraw`: rule, company,
+  template key, first draft's message id) is kept and reused. When its arm left the rule, a draw without a draft is
+  drawn again; a drafted one is never changed (the results keep their history) and the next draft takes a fresh pick
+  that is not stored. The
+  DRAFT timeline entry carries `ab: {rule_id, template_key, arms}`, the company detail `rule_draws`, rule runs
+  `message_id`. `GET rules/<id>/results/?date_from=&date_to=` answers per arm: draws, drafted, communicator's
+  results per version and the total. Migration `0021_rule_arms_draws_attribute_fills` gives every existing rule its
+  template as one arm (no change in behaviour).
+- **Audit findings as company attributes.** An analysis profile names `fills_attributes` (active company attribute
+  keys); the analysis is asked for them (`{attributes_wanted}` in the prompt, else an appended instruction; the
+  answer schema gains an optional `attributes` object) and the answer fills them, cleaned by kind. A refused value is
+  dropped with a timeline entry `audit attribute dropped: <key>`; the audit never fails on it. A value a person or an
+  import set is never replaced: the audit records `audit proposes <key>` instead. `Company.attribute_sources` marks
+  audit values (`{key: "audit"}`); a person's write clears the mark. Filled values work in conditions
+  (`attr.<key>`) and templates (`{attr[key]}`) like any attribute.
+- **Prompt workbench.** `POST companies/<id>/draft-preview/` renders a template (`template_id`, or `template_key`
+  resolved like a draft) for the company with the context of a real draft, optionally for `contact_id` and on unsaved
+  `version` fields, through communicator's `generate_preview`. Nothing is saved; every contact mode; area
+  `leads.settings` (unsaved prompts and models are a settings task). `GET companies/sample/?n=1..5&<list filters>` →
+  `{results: [{id, name, domain}]}` draws companies at random (area `leads.companies`).
+  **Release order:** the rule results and the workbench need the communicator release with `results_service` and
+  `generate_preview(..., version_fields=)` (unreleased at the time of writing; the floor is set at release).
+- **Daily draft quota.** Automated drafts follow communicator's daily quota (a percentage of the sending cap,
+  `draft_quota_service.remaining_today`). A `communicate` rule run (stage, intel and handover triggers) that would draft
+  for an `ai` company while no room is left waits instead: outcome `waiting`, detail `waiting: draft_quota`, Activity
+  `rule` (data `event: "draft_waiting"`), no draft, no failure; it still counts as the evaluation's one writer. The new
+  beat task `django_leads.draft_waiting` (hourly at minute 1 — add it to the host's schedule) drafts the waiting runs
+  while room remains, best score first (never scored last), then the oldest wait, after every check again: a company
+  that left `ai`, became do-not-contact, failed a condition, got a draft of another rule for the same event, or
+  started a conversation during the wait (an outbound message or a reply since the wait began) leaves the wait with
+  its reason; a switched-off rule `skipped: rule inactive`; a `stage_entered` run whose company left (or re-entered)
+  the rule's stage `skipped: stage_changed`; a wait older than 14 days (`MAX_WAIT_DAYS`) `skipped: wait_expired`.
+  When runs wait while the quota is 0 on a sending day (or the cap is 0), the drain alerts the channel (`high`,
+  `leads.DraftQuota:<day>`) once a day, so a missing send policy is noticed. A switch away from `ai` ends the company's waits at once
+  (`blocked: contact_mode`, counted in the `automation stopped` note as `waits_ended`). The rotation counts too (a
+  first draft to a new contact): with no room its claim waits in `retry` (`draft_quota`, Activity `rotation waiting:
+  draft_quota`, no failure counted) and the next rotation scan takes it at once. Drafts being written count against
+  the room (claimed runs and rotations without a message yet), checked under the channel row lock. `GET
+  drafts/waiting/` → `{waiting, quota: {cap, open_day, percent, quota, used, remaining} | null}`; list filter
+  `draft_waiting=true|false` on `GET companies/`. Migration `0023_draft_quota_wait` (non-atomic: the partial index
+  `leads_rulerun_waiting` is built `CONCURRENTLY` on PostgreSQL, so the deploy takes no write lock on the rule run
+  table; run it outside a wrapping transaction). **Behaviour change:** a channel
+  whose communicator channel has no send policy has a quota of 0, so its rule drafts wait. **Release order:** needs the
+  communicator release with `draft_quota_service`. A draft asked for by hand (`communicate/`) is never paced, but
+  communicator counts it in `used`.
+- **Bulk actions by filter.** `POST companies/assign/`, `companies/bulk-attribute/` and `companies/bulk-contact-mode/`
+  take either `company_ids` (≤ 200, as before) or `filter` (the parameters of `GET companies/` as one object, validated
+  by the list's schema; `attr.<key>` keys, query-string values, paging keys and nulls accepted, any other unknown key
+  is a 400) with `expected_count`, the count the list showed. The list's own queryset selects the companies (at most
+  5000, `bulk_service.BY_FILTER_LIMIT`); another count now is a 409 `count_changed` and nothing changes. The writer
+  runs per chunk of 200, each its own transaction, with the same effects as by ids (timeline notes; for the contact
+  mode the handover or the stop of automation). **Every bulk response gains `skipped`** (selected, not changed) **and
+  `failed`**: by filter, a chunk failing after an earlier one committed is logged and its ids returned in `failed`, the
+  rest still runs (a failure in the first chunk is the error, nothing changed). **Selection fingerprint:** `GET
+  companies/?…&selection_token=1` adds `selection_token` (a hash of the sorted matching ids; null over 5000); a bulk
+  `filter` request may send it as `expected_token`, and other companies now (same count or not) is a 409
+  `selection_changed`. `expected_count` stays required. The row locks of `owner_service.assign` and
+  `company_service.set_attribute_many` are taken in id order (no deadlock between two overlapping bulk actions).
+- **Behaviour change: retention in quarterly batches with a warning.** `Channel.retention_batch` (migration
+  `0022_retention_batches`): `quarterly`, the default for every channel, existing ones included, anonymises idle
+  contacts once, on 1 January / April / July / October (channel timezone, communicator's channel), as of the start of
+  that day; the first daily run within 14 days before it notifies the role `LEADS_NOTIFY_ROLE` (django_notifications)
+  with the count of contacts and companies, and only a warned batch runs (missed by the beat: within 7 days). A
+  warning the notification did not deliver is not marked: it is logged and tried again the next day. Each channel
+  runs on its own: an error is logged and alerts the channel (`leads.Retention:failed:<day>`), the others go on. Any
+  activity on a company before the batch takes its contacts off. `continuous` keeps the daily anonymisation. The
+  daily task `django_leads.anonymise_inactive` keeps its name and now follows the cadence; `POST test/anonymise-now/`
+  still anonymises at once, whatever the cadence. New: the company list filter `retention_due=true|false` and
+  `GET retention/next-batch/` → `{date, cadence, retention_days, contacts, companies}` (a dry run). The retention
+  period stays `Channel.retention_days` (Django admin).
+- **Team activity report.** `GET reports/team-activity/?date_from=&date_to=` (≤ 92 days, channel timezone) → per person
+  and day: `calls` (phone tasks done with a call result or an outcome — the card's Log call), `calls_by_result`
+  (`{result: n}` of django_todo's call results: `not_answered`, `answered`, `call_back`, `wrong_number`,
+  `not_interested`, `meeting_booked`; needs django_todo 0.2.0, else `{}`), `tasks_done` (other tasks done),
+  `meetings` (meeting tasks created), `handovers_ai` (switches to contact mode `ai`), and communicator's
+  `drafts_accepted` / `edited` / `rejected` / `escalated`; plus `totals` per person. Area `leads.settings` (people's
+  numbers are for whoever runs the team). **Release order:** needs the communicator release with `review_stats_service.per_person_day` (unreleased at
+  the time of writing).
+
+- **A logged call counts as contact.** A phone task closed done (any result) on a company still in the channel's
+  lowest open stage moves it where a first sent mail moves it: the `first_sent` row of the event → stage map, with
+  its stage timeline entry (no row, no move). Other stages are left alone.
+- **Reject reasons on the timeline.** communicator's `message_skipped` carries the reviewer's `reason` code and
+  `note`; each rejected draft leaves an Activity `skipped` `draft rejected: <reason>` with `{message_id, reason, note}`.
+
 ## 0.5.1 — 2026-11-29
 
 ### Changed

@@ -97,7 +97,7 @@ def assign(channel: Channel, company_ids: list[int], owner: AbstractBaseUser | N
     if len(company_ids) > ASSIGN_LIMIT:
         raise ValueError(f"at most {ASSIGN_LIMIT} companies at once")
     with transaction.atomic():
-        companies = list(Company.objects.select_for_update().filter(channel=channel, pk__in=company_ids))
+        companies = list(Company.objects.select_for_update().filter(channel=channel, pk__in=company_ids).order_by("pk"))
         missing = set(company_ids) - {company.pk for company in companies}
         if missing:
             raise ValueError(f"companies not in this channel: {sorted(missing)}")

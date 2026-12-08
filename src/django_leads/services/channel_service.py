@@ -8,8 +8,11 @@ Every change that moves a value writes a `settings` entry into the channel histo
 """
 
 from typing import Any
+from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db import transaction
+from django_communicator.models import Channel as CommunicatorChannel
 
 from django_leads.enums import ActivityKind
 from django_leads.models import Channel
@@ -52,3 +55,10 @@ def _value(channel: Channel, field: str) -> Any:
     if field == DEFAULT_CURRENCY:
         return channel.default_currency.iso3 if channel.default_currency_id else None
     return getattr(channel, field)
+
+
+def zone(channel: Channel) -> ZoneInfo:
+    """The channel's timezone: communicator's channel of the same idx (sending windows live there), else the
+    project's `TIME_ZONE`. Every per-day count and the retention calendar read it."""
+    name = CommunicatorChannel.objects.filter(idx=channel.idx).values_list("timezone", flat=True).first()
+    return ZoneInfo(name or settings.TIME_ZONE)

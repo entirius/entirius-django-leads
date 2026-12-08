@@ -10,6 +10,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from django_leads.api.admin.views._base import ERROR_RESPONSES, AdminView, parse
+from django_leads.api.admin.views._bulk import SELECTION_DESCRIPTION, run_bulk
 from django_leads.schemas.requests import AssignableUserQuery, OwnerAssignRequest
 from django_leads.schemas.responses import OwnerAssignResponse, OwnerListResponse, OwnerResponse
 from django_leads.services import owner_service
@@ -48,16 +49,15 @@ class OwnerAssignView(AdminView):
     @extend_schema(
         tags=_TAGS,
         summary="Set or clear the owner of many companies",
-        description="At most 200 companies, every one of the channel; each change is a timeline note.",
+        description="Each change is a timeline note." + SELECTION_DESCRIPTION,
         request=OwnerAssignRequest,
-        responses={200: OwnerAssignResponse, **ERROR_RESPONSES},
+        responses={200: OwnerAssignResponse, **ERROR_RESPONSES, 409: None},
     )
     def post(self, request: Request, channel_idx: str) -> Response:
         body = parse(OwnerAssignRequest, request.data)
         channel = self.channel(channel_idx)
         owner = owner_or_400(body.owner_id)
-        try:
-            updated = owner_service.assign(channel, body.company_ids, owner, actor=request.user.username)
-        except ValueError as error:
-            raise ValidationError({"company_ids": [str(error)]}) from None
-        return Response(OwnerAssignResponse(updated=updated).model_dump(mode="json"))
+        actor = request.user.username
+        result = run_bulk(request, channel, body, lambda ids: owner_service.assign(channel, ids, owner, actor=actor))
+        body_out = OwnerAssignResponse(updated=result.updated, skipped=result.skipped, failed=result.failed)
+        return Response(body_out.model_dump(mode="json"))

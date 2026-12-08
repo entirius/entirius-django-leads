@@ -41,7 +41,7 @@ def gdpr_erase(email: str) -> dict[str, int]:
         contacts = list(contacts_of_email(email))
         erased_address_service.remember(email)
         for contact in contacts:
-            retention_service.anonymise_contact(contact, actor="gdpr")
+            retention_service.anonymise_contact(contact, actor="gdpr", erase_phone=True)
             task_bridge.scrub(contact)  # also the tasks of a contact anonymised before
         activities = Activity.objects.filter(contact__in=contacts).update(message=ERASED, data={"erased": True})
     return {"contacts": len(contacts), "activities": activities}

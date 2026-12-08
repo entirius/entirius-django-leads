@@ -6,11 +6,13 @@
 
 A task about a company or a deal of this module shows in the company's history: created by a person, done with its outcome,
 cancelled, reopened. Tasks leads creates itself write no "created" activity — the reply activity already says why.
+A phone task done (any result) counts as contact: a company still in the channel's lowest open stage moves where a
+first sent mail moves it (the `first_sent` row of the event → stage map), with its stage timeline entry.
 """
 
-from django_leads.enums import ActivityKind
-from django_leads.models import Company, Deal
-from django_leads.services import activity_service, task_bridge
+from django_leads.enums import ActivityKind, StageEvent, StageKind
+from django_leads.models import Company, Deal, Stage
+from django_leads.services import activity_service, stage_event_service, task_bridge
 from django_leads.signals._deferred import after_commit
 from django_leads.utils.refs import company_from_ref, contact_from_ref, deal_from_ref
 
@@ -24,6 +26,7 @@ def connect() -> bool:
     task_created.connect(on_task_created, dispatch_uid="django_leads.on_task_created")
     task_closed.connect(on_task_closed, dispatch_uid="django_leads.on_task_closed")
     task_reopened.connect(on_task_reopened, dispatch_uid="django_leads.on_task_reopened")
+    connect_describe_refs()
     return True
 
 
@@ -56,6 +59,20 @@ def record_closed(task) -> None:
         record_task(task, f"done: {task.title} — {task.outcome}", task.done_by, done)
     else:
         record_task(task, f"done: {task.title}", task.done_by, {"event": "task_done"})
+    if task.status == Status.DONE:
+        count_call_as_contact(task)
+
+
+def count_call_as_contact(task) -> None:
+    """A done phone task on a company of the task's channel still in its lowest open stage applies `first_sent`."""
+    from django_todo.enums import Kind
+
+    company, _ = subject_of(task.subject_ref)
+    if task.kind != Kind.PHONE or company is None or company.channel.idx != task.channel_idx:
+        return
+    lowest = Stage.objects.filter(channel_id=company.channel_id, kind=StageKind.OPEN).order_by("order", "pk").first()
+    if lowest is not None and company.stage_id == lowest.pk:
+        stage_event_service.apply(company, StageEvent.FIRST_SENT)
 
 
 def record_task(task, message: str, actor: str, extra: dict) -> None:
@@ -74,3 +91,16 @@ def record_task(task, message: str, actor: str, extra: dict) -> None:
 def subject_of(subject_ref: str) -> tuple[Company | None, Deal | None]:
     deal = deal_from_ref(subject_ref)
     return (deal.company, deal) if deal else (company_from_ref(subject_ref), None)
+
+
+def connect_describe_refs() -> None:
+    """Labels, phones and existence of leads' references for django_todo's lists and its create check."""
+    from django_todo.signals import describe_refs
+
+    describe_refs.connect(on_describe_refs, dispatch_uid="django_leads.on_describe_refs")
+
+
+def on_describe_refs(sender, channel_idx: str, refs: set[str], **kwargs) -> dict[str, dict]:
+    from django_leads.services import task_ref_service
+
+    return task_ref_service.describe(channel_idx, refs)

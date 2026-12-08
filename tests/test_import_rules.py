@@ -12,13 +12,13 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.db import IntegrityError
 
-from django_leads.enums import ImportStatus, RuleTrigger
+from django_leads.enums import ContactMode, ImportStatus, RuleTrigger
 from django_leads.models import Company, ImportBatch, Stage
 from django_leads.services import import_service
 from tests.conftest import api_url
 from tests.test_import import HEADER
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("ai_companies")]
 
 ROWS = "\n".join(
     [
@@ -31,7 +31,9 @@ ROWS = "\n".join(
 
 
 def run(channel, *, run_rules: bool, capture) -> tuple[ImportBatch, mock.MagicMock]:
-    batch = import_service.create_batch(channel, "leads.csv", len(ROWS), "test", run_rules=run_rules)
+    batch = import_service.create_batch(
+        channel, "leads.csv", len(ROWS), "test", run_rules=run_rules, contact_mode=ContactMode.AI
+    )
     with mock.patch("django_leads.tasks.evaluate_rules.delay") as evaluate, capture(execute=True):
         batch = import_service.run_content(batch, ROWS)
     return batch, evaluate
@@ -77,7 +79,9 @@ def test_rolled_back_bulk_write_fires_only_for_rows_written_alone(
 def test_run_rules_drafts_for_created_companies(channel, make_rule, django_capture_on_commit_callbacks):
     make_rule(stage=Stage.objects.get(key="new"), require_hooks=False)
     message = SimpleNamespace(pk=7, status="review_required")
-    batch = import_service.create_batch(channel, "leads.csv", len(ROWS), "test", run_rules=True)
+    batch = import_service.create_batch(
+        channel, "leads.csv", len(ROWS), "test", run_rules=True, contact_mode=ContactMode.AI
+    )
     with (
         mock.patch("django_leads.services.outreach_service.communicate", return_value=message) as communicate,
         mock.patch("django_leads.services.outreach_service.render_legal_footer", return_value="footer"),

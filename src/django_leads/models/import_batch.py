@@ -6,7 +6,7 @@ from django.conf import settings
 from django.db import models
 from django_utils.models.base_model import BaseModel
 
-from django_leads.enums import ImportStatus, LeadSource
+from django_leads.enums import ContactMode, ImportStatus, LeadSource
 
 
 class ImportBatch(BaseModel):
@@ -39,6 +39,10 @@ class ImportBatch(BaseModel):
     # Companies the import creates get this owner; matched companies get it only while they have none.
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    # Contact mode of the companies the import creates; matched companies keep theirs.
+    contact_mode = models.CharField(
+        max_length=16, choices=ContactMode.choices, default=ContactMode.PERSONAL, db_default=ContactMode.PERSONAL
     )
 
     class Meta:
