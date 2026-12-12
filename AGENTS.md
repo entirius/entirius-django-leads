@@ -29,11 +29,11 @@ src/django_leads/
 ├── apps.py (connects receivers)  enums.py  settings.py (read at import)  urls.py  admin.py
 ├── models/       channel stage stage_event_rule company contact activity import_batch stage_rule rule_run claim
 │                 analysis_profile recipient_pick_profile erased_address lead_type attribute_definition
-│                 scoring_profile deal_stage deal
+│                 scoring_profile deal_stage deal rule_draw (A/B arm per rule and company)
 ├── schemas/      requests.py  responses.py
 ├── api/admin/    urls.py  views/ _base (auth, paging, Conflict)  company  company_action  contact  stage
 │                 stage_event  activity  import  report  rule  profile  gdpr  attribute  scoring  channel
-│                 deal  deal_stage
+│                 deal  deal_stage  _bulk (bulk selection and its errors)  draft (waiting count)
 │                 customer_link (accounts only)
 │                 test_views (development)
 ├── services/     activity (only Activity writer)  company  contact  stage (transition_stage)  import  sweep
@@ -46,6 +46,11 @@ src/django_leads/
 │                 sequence_note (sequence stopped / paused after a reply or a hand-written mail)
 │                 import_file (csv / xlsx → table)  import_mapping (column → field proposal, preview, mapped CSV)
 │                 import_vocabulary (header synonyms PL / EN / DE — extend here)
+│                 contact_mode (only writer of the mode: handover to ai, stop away from ai; automated vs person)
+│                 ab (A/B arms: validate, draw, results)  fill (audit findings → company attributes)
+│                 draft_preview (prompt workbench: real draft context, nothing saved)
+│                 draft_quota (daily draft quota: room under the channel lock, waiting runs, the drain)
+│                 bulk (bulk actions by ids or by the list filter, chunks)  team_report (per person and day)
 ├── signals/      __init__ (stage_entered, contact_anonymised, deal_stage_changed)  _deferred (after_commit)
 │                 leads_receivers  siteintel_receivers  communicator_receivers  contact_forms_bridge
 │                 todo_receivers (timeline, soft)
@@ -53,12 +58,13 @@ src/django_leads/
 │                 (queue leads_default)
 ├── gdpr/         hooks (leads' own)  protocol (GdprHooks)  registry (discover at call time)
 ├── connectors/   base (Connector, CandidateRow)  csv  twenty (interface only)  registry (entry points)
-├── utils/        domains (registrable_domain)  emails (normalize, hash, token)  prompts  refs
+├── utils/        domains (registrable_domain)  emails (normalize, hash, token)  phones (normalize, token)  prompts  refs
 └── management/commands/  leads_import_csv  leads_gdpr
 ```
 
 Flow: import / form / manual → first stage → `transition_stage` → `stage_entered` → `rule_service` (claim under
-lock → pick → `request_draft` = gate + communicator draft) → `message_sent` / `reply_received` /
+lock → pick → `request_draft` = gate + communicator draft; automation only for `contact_mode` `ai`, the switch to `ai`
+fires `contact_mode_ai` rules) → `message_sent` / `reply_received` /
 `sequence_finished` → timeline, event → stage map, rotation → retention anonymises idle contacts.
 
 | Topic | Where |

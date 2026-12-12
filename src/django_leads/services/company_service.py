@@ -7,16 +7,24 @@
 from typing import Any
 
 from django.db import IntegrityError, transaction
-from django.db.models import Case, Exists, F, OrderBy, OuterRef, Q, QuerySet, When
+from django.db.models import Case, Exists, F, OrderBy, OuterRef, Q, QuerySet, Subquery, When
 from django.utils import timezone
 
-from django_leads.enums import UNKNOWN_LEAD_TYPE, ActivityKind, AttributeEntity, AttributeKind
-from django_leads.models import Activity, Channel, Company, Stage
+from django_leads.enums import (
+    UNKNOWN_LEAD_TYPE,
+    ActivityKind,
+    AttributeEntity,
+    AttributeKind,
+    ContactMode,
+    RuleOutcome,
+)
+from django_leads.models import Activity, Channel, Company, Contact, RuleRun, Stage
 from django_leads.services import (
     activity_service,
     attribute_service,
     lead_type_service,
     owner_service,
+    retention_service,
     stage_service,
     suppression_service,
 )
@@ -28,7 +36,11 @@ SORT_FIELDS = frozenset({"name", "domain", "stage_entered_at", "last_activity_at
 NULLS_LAST_SORTS = frozenset({"score_points", "owner__username"})
 # `attributes` is never set from a dict: create / patch go through `attribute_service`.
 ATTRIBUTES = "attributes"
+# `contact_mode` has its own writer (`contact_mode_service`); a row carries it only to `build_company`.
+CONTACT_MODE = "contact_mode"
 ATTRIBUTE_BULK_LIMIT = 200
+# The prompt workbench draws at most this many companies at once.
+SAMPLE_MAX = 5
 LIST_FILTER_KINDS = frozenset({AttributeKind.SELECT, AttributeKind.BOOL, AttributeKind.TEXT})
 EMPTY_VALUES = (None, "", UNKNOWN_LEAD_TYPE)
 
@@ -50,7 +62,7 @@ def fill_empty(instance: Any, row: dict[str, Any], fields: tuple[str, ...]) -> l
 
 def build_company(channel: Channel, row: dict[str, Any], stage: Stage) -> Company:
     """An unsaved company in the channel's first stage; `row["domain"]` is already registrable, `row["attributes"]`
-    (optional) already cleaned."""
+    (optional) already cleaned, `row["contact_mode"]` (optional, an import's) else `personal`."""
     values = {field: row[field] for field in FILL_FIELDS if row.get(field) not in (None, "")}
     values.setdefault("name", row["domain"])
     return Company(
@@ -60,6 +72,7 @@ def build_company(channel: Channel, row: dict[str, Any], stage: Stage) -> Compan
         stage=stage,
         stage_entered_at=timezone.now(),
         attributes=row.get(ATTRIBUTES) or {},
+        contact_mode=row.get(CONTACT_MODE) or ContactMode.PERSONAL,
         **values,
     )
 
@@ -100,7 +113,8 @@ def create_company(channel: Channel, row: dict[str, Any], *, actor: str) -> Comp
 
 
 def update_company(company: Company, updates: dict[str, Any]) -> Company:
-    """`attributes` is a partial patch merged by `attribute_service` (a null key is removed)."""
+    """`attributes` is a partial patch merged by `attribute_service` (a null key is removed); the patched keys become
+    a person's values (the audit never overwrites them)."""
     updates = dict(updates)
     patch = updates.pop(ATTRIBUTES, None)
     invalid = set(updates) - EDITABLE_FIELDS
@@ -114,6 +128,7 @@ def update_company(company: Company, updates: dict[str, Any]) -> Company:
         if patch is not None:
             channel = company.channel
             updates[ATTRIBUTES] = attribute_service.apply_locked(company, channel, AttributeEntity.COMPANY, patch)
+            updates[attribute_service.SOURCES] = attribute_service.clear_sources(company, patch)
         company.save(update_fields=[*updates, "modified_at"])
     return company
 
@@ -149,15 +164,22 @@ def list_companies(
     owner: str = "",
     user_id: int | None = None,
     mine_first: bool = False,
+    contact_mode: list[str] | None = None,
+    has_phone: bool | None = None,
+    retention_due: bool | None = None,
+    draft_waiting: bool | None = None,
 ) -> QuerySet[Company]:
     """`sort` must be validated against `SORT_FIELDS` (± prefix) by the caller's schema; `lead_type` must be an
     active lead type of the channel (`UnknownLeadType`); `attributes` keys must be list filters (`filter_attributes`);
     `owner` is `me` (= `user_id`), `none` or a user id (`owner_service.filter_by_owner`).
     Never-scored and unowned companies sort last on `score_points` / `owner__username` either way. `mine_first` puts
-    the companies `user_id` owns before the rest (the task dialog's company picker)."""
+    the companies `user_id` owns before the rest (the task dialog's company picker). `contact_mode` = any of the modes;
+    every company carries `first_phone` (the list column). `retention_due` = has contacts the next retention batch
+    would anonymise (`retention_service.due_contacts`). `draft_waiting` = has a rule run waiting for the daily draft
+    quota."""
     if sort.lstrip("-") not in SORT_FIELDS:
         raise ValueError(f"unknown sort {sort!r}")
-    companies = Company.objects.filter(channel=channel).select_related("stage")
+    companies = Company.objects.filter(channel=channel).select_related("stage").annotate(first_phone=_first_phone())
     if stage:
         companies = companies.filter(stage__key=stage)
     if search:
@@ -171,6 +193,12 @@ def list_companies(
     if attributes:
         companies = filter_attributes(channel, companies, attributes)
     companies = filter_flags(companies, lead_type, do_not_contact, has_reply)
+    companies = filter_work(companies, contact_mode, has_phone)
+    if draft_waiting is not None:
+        waits = Exists(RuleRun.objects.filter(company=OuterRef("pk"), outcome=RuleOutcome.WAITING))
+        companies = companies.filter(waits) if draft_waiting else companies.exclude(waits)
+    if retention_due is not None:
+        companies = filter_retention_due(channel, companies, retention_due)
     companies = owner_service.filter_by_owner(companies, owner, user_id)
     if mine_first and user_id is not None:
         companies = companies.annotate(not_mine=Case(When(owner_id=user_id, then=0), default=1))
@@ -184,6 +212,11 @@ def _ordering(sort: str) -> str | OrderBy:
         return sort
     column = F(sort.lstrip("-"))
     return column.desc(nulls_last=True) if sort.startswith("-") else column.asc(nulls_last=True)
+
+
+def sample(companies: QuerySet[Company], n: int) -> list[dict[str, Any]]:
+    """`n` companies at random among `companies` (a `list_companies` result): `{id, name, domain}`."""
+    return list(companies.order_by("?").values("id", "name", "domain")[:n])
 
 
 def filter_attributes(channel: Channel, companies: QuerySet[Company], filters: dict[str, str]) -> QuerySet[Company]:
@@ -216,6 +249,44 @@ def filter_flags(
     return companies
 
 
+def filter_work(companies: QuerySet[Company], contact_mode: list[str] | None, has_phone: bool | None) -> QuerySet:
+    """Who works the company and whether it can be called: `has_phone` is an `Exists()` over contacts with a phone."""
+    if contact_mode:
+        companies = companies.filter(contact_mode__in=contact_mode)
+    if has_phone is not None:
+        phones = Exists(phone_contacts().filter(company=OuterRef("pk")))
+        companies = companies.filter(phones) if has_phone else companies.exclude(phones)
+    return companies
+
+
+def filter_retention_due(channel: Channel, companies: QuerySet[Company], due: bool) -> QuerySet[Company]:
+    """An `Exists()` over the contacts of the next retention batch, computed from the last activity now."""
+    contacts = retention_service.due_contacts(channel, timezone.now()).filter(company=OuterRef("pk"))
+    return companies.filter(Exists(contacts)) if due else companies.exclude(Exists(contacts))
+
+
+def phone_contacts() -> QuerySet[Contact]:
+    """Contacts with a phone (anonymisation clears it)."""
+    return Contact.objects.exclude(phone="")
+
+
+PHONE_ORDER = ("-is_primary", "pk")
+
+
+def _first_phone() -> Subquery:
+    first = phone_contacts().filter(company=OuterRef("pk")).order_by(*PHONE_ORDER)
+    return Subquery(first.values("phone")[:1])
+
+
+def first_phone(company: Company) -> str:
+    """The phone of the list column: the primary contact's, else the oldest contact's with one; "" without. Read
+    from the list's annotation when there is one."""
+    if hasattr(company, "first_phone"):
+        return company.first_phone or ""
+    phones = phone_contacts().filter(company=company).order_by(*PHONE_ORDER)
+    return phones.values_list("phone", flat=True).first() or ""
+
+
 def set_attribute_many(channel: Channel, company_ids: list[int], key: str, value: Any) -> int:
     """Bulk set (or, for null / blank, clear) one attribute of up to `ATTRIBUTE_BULK_LIMIT` companies, every one of
     the channel (else `ValueError`); the key must be an active company attribute and the value is cleaned by its kind
@@ -224,13 +295,14 @@ def set_attribute_many(channel: Channel, company_ids: list[int], key: str, value
         raise ValueError(f"at most {ATTRIBUTE_BULK_LIMIT} companies at once")
     cleaned = attribute_service.clean(channel, AttributeEntity.COMPANY, {key: value})[key]
     with transaction.atomic():
-        companies = list(Company.objects.select_for_update().filter(channel=channel, pk__in=company_ids))
+        companies = list(Company.objects.select_for_update().filter(channel=channel, pk__in=company_ids).order_by("pk"))
         missing = set(company_ids) - {company.pk for company in companies}
         if missing:
             raise ValueError(f"companies not in this channel: {sorted(missing)}")
         changed = [company for company in companies if company.attributes.get(key) != cleaned]
         for company in changed:
             company.attributes = {k: v for k, v in {**company.attributes, key: cleaned}.items() if v is not None}
+            company.attribute_sources = {k: v for k, v in company.attribute_sources.items() if k != key}
             company.modified_at = timezone.now()
-        Company.objects.bulk_update(changed, [ATTRIBUTES, "modified_at"])
+        Company.objects.bulk_update(changed, [ATTRIBUTES, attribute_service.SOURCES, "modified_at"])
     return len(changed)

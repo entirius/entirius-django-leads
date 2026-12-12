@@ -18,7 +18,7 @@ from django_leads.services import contact_service
 from django_leads.services.recipient_service import REFUSAL_SENTENCES
 from django_leads.signals import communicator_receivers
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("ai_companies")]
 
 ADDRESS = "anna@example-shop-4.test"
 

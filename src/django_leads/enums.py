@@ -58,9 +58,23 @@ class ImportStatus(models.TextChoices):
     FAILED = "failed", "Failed"
 
 
+class ContactMode(models.TextChoices):
+    """Who works a company: automation acts only on `ai` companies; `phone` and `personal` are a person's."""
+
+    PHONE = "phone", "Phone"
+    AI = "ai", "AI"
+    PERSONAL = "personal", "Personal"
+
+
+# The reason code (`blocked: contact_mode`) of every refusal of automation for a company that is not `ai`.
+CONTACT_MODE_BLOCK = "contact_mode"
+
+
 class RuleTrigger(models.TextChoices):
     STAGE_ENTERED = "stage_entered", "Stage entered"
     INTEL_READY = "intel_ready", "Intel ready"
+    # The handover: a company's contact mode became `ai` (`contact_mode_service`).
+    CONTACT_MODE_AI = "contact_mode_ai", "Contact mode became AI"
 
 
 class RuleAction(models.TextChoices):
@@ -79,6 +93,8 @@ class RuleOutcome(models.TextChoices):
     SKIPPED = "skipped", "Skipped"
     BLOCKED = "blocked", "Blocked"
     COOLDOWN = "cooldown", "Cooldown"
+    # The daily draft quota was used up: the run waits for the next drain (`draft_quota_service`), no draft yet.
+    WAITING = "waiting", "Waiting"
 
 
 class StageEvent(models.TextChoices):
@@ -155,3 +171,10 @@ class ScoreSegment(models.TextChoices):
     S2 = "S2", "S2"
     S3 = "S3", "S3"
     S4 = "S4", "S4"
+
+
+class RetentionBatch(models.TextChoices):
+    """When retention anonymises the idle contacts of a channel: once a quarter after a warning, or every day."""
+
+    QUARTERLY = "quarterly", "Quarterly"
+    CONTINUOUS = "continuous", "Continuous"

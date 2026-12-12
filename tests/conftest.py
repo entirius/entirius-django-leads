@@ -4,13 +4,14 @@
 import pytest
 from celery import current_app
 from django.contrib.auth import get_user_model
+from django.db.models.signals import pre_save
 from django_agreements.enums import LegalBasis
 from django_regional.models import Language
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from django_leads import settings as leads_settings
-from django_leads.enums import LeadSource, RuleTrigger, StageEvent, StageKind
+from django_leads.enums import ContactMode, LeadSource, RuleTrigger, StageEvent, StageKind
 from django_leads.models import Channel, Company, Contact, LeadType, Stage, StageEventRule, StageRule
 from django_leads.services import company_service
 
@@ -31,6 +32,20 @@ def import_tmp_dir(tmp_path, monkeypatch):
     directory = tmp_path / "imports"
     monkeypatch.setattr(leads_settings, "LEADS_IMPORT_TMP_DIR", str(directory))
     return directory
+
+
+@pytest.fixture
+def ai_companies():
+    """Companies the test saves one by one are created in contact mode `ai` (automation works them) — for suites
+    about automation; the import's bulk insert is not covered (name the batch's mode instead)."""
+
+    def to_ai(sender, instance: Company, **kwargs) -> None:
+        if instance._state.adding:
+            instance.contact_mode = ContactMode.AI
+
+    pre_save.connect(to_ai, sender=Company, dispatch_uid="tests.ai_companies")
+    yield
+    pre_save.disconnect(sender=Company, dispatch_uid="tests.ai_companies")
 
 
 @pytest.fixture
@@ -108,3 +123,24 @@ def make_rule(channel):
         return StageRule.objects.create(channel=channel, **{**defaults, **fields})
 
     return make
+
+
+class DraftQuota:
+    """Stands in for communicator's `remaining_today`: room for every draft unless a test sets `remaining`
+    (`calls` counts the asks). `quota_status` stays communicator's."""
+
+    def __init__(self) -> None:
+        self.remaining, self.calls = 1_000_000, 0
+
+    def remaining_today(self, channel_idx: str) -> int:
+        self.calls += 1
+        return self.remaining
+
+
+@pytest.fixture(autouse=True)
+def draft_quota(monkeypatch) -> DraftQuota:
+    from django_leads.services import draft_quota_service
+
+    stub = DraftQuota()
+    monkeypatch.setattr(draft_quota_service.communicator_quota, "remaining_today", stub.remaining_today)
+    return stub

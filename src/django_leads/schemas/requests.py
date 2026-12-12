@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django_agreements.enums import LegalBasis
+from django_communicator.schemas.requests import UnsavedVersionRequest
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -28,6 +29,7 @@ from django_leads.enums import (
     AttributeEntity,
     AttributeKind,
     ConditionOp,
+    ContactMode,
     ContactStrategy,
     DealStageKind,
     RecurringPeriod,
@@ -36,7 +38,9 @@ from django_leads.enums import (
     ScoreSegment,
     StageKind,
 )
-from django_leads.services.company_service import ATTRIBUTE_BULK_LIMIT, SORT_FIELDS
+from django_leads.services.ab_service import MAX_ARMS
+from django_leads.services.bulk_service import BY_FILTER_LIMIT, CHUNK_SIZE
+from django_leads.services.company_service import SAMPLE_MAX, SORT_FIELDS
 from django_leads.services.deal_service import SORT_FIELDS as DEAL_SORT_FIELDS
 from django_leads.utils.domains import registrable_domain
 
@@ -50,6 +54,17 @@ OWNER_FILTER_DESCRIPTION = "me = the caller's companies, none = without an owner
 ATTRIBUTES_DESCRIPTION = (
     "Custom attribute values by key (active definitions of the channel); on update a partial patch, null removes a key."
 )
+CONTACT_MODE_DESCRIPTION = "Who works the company: phone, ai (automation acts only on these) or personal."
+TRIGGER_DESCRIPTION = "stage_entered, intel_ready or contact_mode_ai (the handover: the contact mode became ai)."
+# Query parameters `attr.<key>` of the company list are its attribute filters.
+ATTRIBUTE_PARAM = "attr."
+# The list's paging keys, accepted and ignored in a bulk filter (the CMS sends the list's query as it is).
+FILTER_IGNORED_KEYS = frozenset({"page", "page_size", "selection_token"})
+
+
+def comma_list(value: object) -> object:
+    """A query parameter `a,b` as a list; blank parts are dropped."""
+    return [part for part in value.split(",") if part] if isinstance(value, str) else value
 
 
 class CompanyListQuery(BaseModel):
@@ -77,6 +92,17 @@ class CompanyListQuery(BaseModel):
     mine_first: bool = Field(
         default=False, description="The caller's own companies first, then the rest; `sort` orders within each part."
     )
+    contact_mode: Annotated[list[ContactMode], BeforeValidator(comma_list)] = Field(
+        default_factory=list, description="Contact modes, comma-separated (any of them); blank = any.", examples=["ai"]
+    )
+    has_phone: bool | None = Field(default=None, description="At least one contact with a phone (true) or none.")
+    draft_waiting: bool | None = Field(
+        default=None, description="A rule draft waits for the daily draft quota (true) or none does (false)."
+    )
+    retention_due: bool | None = Field(
+        default=None,
+        description="Has contacts the next retention batch would anonymise (true) or none (false), as the data stands.",
+    )
 
     @field_validator("sort")
     @classmethod
@@ -103,6 +129,7 @@ class CompanyCreateRequest(BaseModel):
         default=None,
         description="Owner (an assignable user); absent = the requesting user, null = no owner.",
     )
+    contact_mode: ContactMode = Field(default=ContactMode.PERSONAL, description=CONTACT_MODE_DESCRIPTION)
 
     @field_validator("domain")
     @classmethod
@@ -124,6 +151,9 @@ class CompanyUpdateRequest(BaseModel):
     attributes: dict[str, Any] | None = Field(default=None, description=ATTRIBUTES_DESCRIPTION)
     owner_id: int | None = Field(
         ge=1, le=USER_ID_MAX, default=None, description="Owner (an assignable user); null clears the owner."
+    )
+    contact_mode: ContactMode | None = Field(
+        default=None, description=f"{CONTACT_MODE_DESCRIPTION} To ai = the handover; away from ai stops automation."
     )
 
 
@@ -367,10 +397,31 @@ class ScoringProfileUpdateRequest(BaseModel):
     is_active: bool | None = Field(default=None, description="The first active profile by key is used.")
 
 
+class RuleArm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    template_key: str = Field(min_length=1, max_length=128, description="Communicator template of the channel.")
+    weight: int = Field(ge=1, le=1000, description="Relative weight of the draw.", examples=[50])
+
+
+def unique_arms(arms: list[RuleArm] | None) -> list[RuleArm] | None:
+    """Field validator of `arms`: one arm per template."""
+    keys = [arm.template_key for arm in arms or []]
+    if len(set(keys)) != len(keys):
+        raise ValueError("each template may appear in one arm only")
+    return arms
+
+
+ARMS_DESCRIPTION = (
+    f"A/B of a communicate rule: 1-{MAX_ARMS} templates with weights, drawn once per company. Given, it replaces "
+    "the arms and template_key becomes the first arm's; omitted, template_key alone is the one arm."
+)
+
+
 class RuleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    trigger: RuleTrigger = Field(description="stage_entered or intel_ready.", examples=["stage_entered"])
+    trigger: RuleTrigger = Field(description=TRIGGER_DESCRIPTION, examples=["stage_entered"])
     stage_id: int | None = Field(default=None, description="Stage; required for stage_entered.", examples=[102])
     action: RuleAction = Field(default=RuleAction.COMMUNICATE, description="request_audit, communicate or score.")
     template_key: str = Field(default="", max_length=128, description="Communicator template; for communicate.")
@@ -381,12 +432,15 @@ class RuleRequest(BaseModel):
     is_active: bool = Field(default=True, description="Evaluated at all.")
     order: int = Field(default=0, ge=0, le=32767, description="Evaluation order.")
     conditions: list[Condition] = Field(default_factory=list, description="All must hold, else the run is skipped.")
+    arms: list[RuleArm] | None = Field(default=None, min_length=1, max_length=MAX_ARMS, description=ARMS_DESCRIPTION)
+
+    _one_arm_per_template = field_validator("arms")(unique_arms)
 
 
 class RuleUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    trigger: RuleTrigger | None = Field(default=None, description="stage_entered or intel_ready.")
+    trigger: RuleTrigger | None = Field(default=None, description=TRIGGER_DESCRIPTION)
     stage_id: int | None = Field(default=None, description="Stage; null clears it.", examples=[102])
     action: RuleAction | None = Field(default=None, description="request_audit, communicate or score.")
     template_key: str | None = Field(default=None, max_length=128, description="Communicator template.")
@@ -397,6 +451,18 @@ class RuleUpdateRequest(BaseModel):
     is_active: bool | None = Field(default=None, description="Evaluated at all.")
     order: int | None = Field(default=None, ge=0, le=32767, description="Evaluation order.")
     conditions: list[Condition] | None = Field(default=None, description="All must hold, else the run is skipped.")
+    arms: list[RuleArm] | None = Field(default=None, min_length=1, max_length=MAX_ARMS, description=ARMS_DESCRIPTION)
+
+    _one_arm_per_template = field_validator("arms")(unique_arms)
+
+
+class RuleResultsQuery(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    date_from: date | None = Field(default=None, description="First day (inclusive, server time zone).")
+    date_to: date | None = Field(default=None, description="Last day (inclusive, server time zone).")
+
+    _range_runs_forward = field_validator("date_to")(date_to_not_before_from)
 
 
 class RuleRunListQuery(BaseModel):
@@ -423,12 +489,24 @@ class ProfileUpdateRequest(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=128, description="Toolbox model.")
 
 
+FILLS_DESCRIPTION = (
+    "Keys of active company attributes the analysis may fill from its `attributes` answer (a person's value is "
+    "never overwritten)."
+)
+
+
 class AnalysisProfileRequest(ProfileRequest):
     is_active: bool = Field(default=True, description="Used by the analysis.")
+    fills_attributes: list[Annotated[str, Field(pattern=ATTRIBUTE_KEY_PATTERN, max_length=48)]] = Field(
+        default_factory=list, max_length=50, description=FILLS_DESCRIPTION, examples=[["shop_speed"]]
+    )
 
 
 class AnalysisProfileUpdateRequest(ProfileUpdateRequest):
     is_active: bool | None = Field(default=None, description="Used by the analysis.")
+    fills_attributes: list[Annotated[str, Field(pattern=ATTRIBUTE_KEY_PATTERN, max_length=48)]] | None = Field(
+        default=None, max_length=50, description=FILLS_DESCRIPTION
+    )
 
 
 class UploadOptions(BaseModel):
@@ -448,6 +526,10 @@ class UploadOptions(BaseModel):
         description='JSON object {"<file column>": "<field key>" | "ignore"} (columns left out are ignored); '
         "absent = the exact-name import.",
     )
+    contact_mode: ContactMode = Field(
+        default=ContactMode.PERSONAL,
+        description="Contact mode of created companies; matched companies keep theirs.",
+    )
 
 
 class AssignableUserQuery(BaseModel):
@@ -456,24 +538,95 @@ class AssignableUserQuery(BaseModel):
     search: str = Field(default="", max_length=150, description="Substring of username or name.", examples=["anna"])
 
 
-class OwnerAssignRequest(BaseModel):
+def query_value(value: object) -> str:
+    """A JSON value of an attribute filter as the query string would carry it."""
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+class CompanyFilter(CompanyListQuery):
+    """The company list's filter parameters as one object — query-string values or JSON types; `attr.<key>` keys are
+    the attribute filters, null values and the paging keys are ignored, any other unknown key is a 400 (a typo must
+    never widen a bulk action). Sort and `mine_first` are accepted and do not matter."""
+
     model_config = ConfigDict(extra="forbid")
 
-    company_ids: list[int] = Field(min_length=1, description="Companies of the channel, at most 200.", examples=[[1]])
+    attributes: dict[str, str] = Field(
+        default_factory=dict,
+        description="Attribute filters by key; filled from the `attr.<key>` keys of the object.",
+        examples=[{"shop_engine": "magento"}],
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def split_attribute_keys(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        given = {key: value for key, value in data.items() if value is not None and key not in FILTER_IGNORED_KEYS}
+        attributes = {
+            key.removeprefix(ATTRIBUTE_PARAM): query_value(value)
+            for key, value in given.items()
+            if key.startswith(ATTRIBUTE_PARAM)
+        }
+        rest = {key: value for key, value in given.items() if not key.startswith(ATTRIBUTE_PARAM)}
+        return {**rest, "attributes": attributes} if attributes else rest
+
+
+class CompanySelection(BaseModel):
+    """The companies of a bulk action: `company_ids`, or `filter` with `expected_count` (the count the list showed;
+    another count now is a 409 and nothing changes)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    company_ids: list[int] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=CHUNK_SIZE,
+        description="Companies of the channel, at most 200; or `filter`.",
+        examples=[[1]],
+    )
+    filter: CompanyFilter | None = Field(
+        default=None,
+        description=f"The company list's filter parameters (`GET companies/`); at most {BY_FILTER_LIMIT} companies.",
+        examples=[{"owner": "none", "contact_mode": "phone", "attr.shop_engine": "magento"}],
+    )
+    expected_count: int | None = Field(
+        default=None,
+        ge=0,
+        le=BY_FILTER_LIMIT,
+        description="With `filter`: the number of companies the list showed (its `count`).",
+        examples=[340],
+    )
+    expected_token: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{32}$",
+        description="Optional, with `filter`: the list's `selection_token`; other companies now is a 409.",
+        examples=["9f86d081884c7d659a2feaa0c55ad015"],
+    )
+
+    @model_validator(mode="after")
+    def one_selection(self) -> "CompanySelection":
+        if (self.company_ids is None) == (self.filter is None):
+            raise ValueError("give company_ids or filter")
+        if (self.filter is None) != (self.expected_count is None):
+            raise ValueError("expected_count goes with filter, and only with it")
+        if self.expected_token is not None and self.filter is None:
+            raise ValueError("expected_token goes with filter, and only with it")
+        return self
+
+
+class SelectionTokenQuery(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    selection_token: bool = Field(default=False, description="Also return the selection's fingerprint.")
+
+
+class OwnerAssignRequest(CompanySelection):
     owner_id: int | None = Field(
         ge=1, le=USER_ID_MAX, description="Owner (an assignable user); null clears the owner.", examples=[7]
     )
 
 
-class CompanyAttributeBulkRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    company_ids: list[int] = Field(
-        min_length=1,
-        max_length=ATTRIBUTE_BULK_LIMIT,
-        description="Companies of the channel, at most 200.",
-        examples=[[1]],
-    )
+class CompanyAttributeBulkRequest(CompanySelection):
     key: str = Field(
         max_length=64, pattern=ATTRIBUTE_KEY_PATTERN, description="Active company attribute.", examples=["sender_brand"]
     )
@@ -482,12 +635,25 @@ class CompanyAttributeBulkRequest(BaseModel):
     )
 
 
+class CompanyContactModeBulkRequest(CompanySelection):
+    contact_mode: ContactMode = Field(description=CONTACT_MODE_DESCRIPTION, examples=["ai"])
+
+
 class FunnelQuery(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     origin: str = Field(default="", max_length=64, description="Only companies of this origin; blank = all.")
     date_from: date | None = Field(default=None, description="First day (inclusive).", examples=["2026-11-01"])
     date_to: date | None = Field(default=None, description="Last day (inclusive).", examples=["2026-11-30"])
+
+    _range_runs_forward = field_validator("date_to")(date_to_not_before_from)
+
+
+class TeamActivityQuery(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    date_from: date = Field(description="First day (inclusive, channel timezone).", examples=["2026-12-01"])
+    date_to: date = Field(description="Last day (inclusive); at most 92 days from date_from.", examples=["2026-12-07"])
 
     _range_runs_forward = field_validator("date_to")(date_to_not_before_from)
 
@@ -501,11 +667,42 @@ class CommunicateRequest(BaseModel):
     contact_id: int = Field(description="Contact of the company.", examples=[102])
 
 
+class DraftPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    template_id: int | None = Field(
+        default=None, ge=1, description="The template being edited (one language and audience variant).", examples=[7]
+    )
+    template_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="Or a template key, resolved like a real draft (the contact's language, the company's lead type).",
+        examples=["lead.cold.b2b"],
+    )
+    contact_id: int | None = Field(
+        default=None, ge=1, description="Contact of the company with an e-mail; omitted: the one a draft would get."
+    )
+    version: UnsavedVersionRequest | None = Field(
+        default=None, description="Unsaved content to draft on (subject, body, json_schema, model); nothing is saved."
+    )
+
+    @model_validator(mode="after")
+    def one_template(self) -> "DraftPreviewRequest":
+        if (self.template_id is None) == (self.template_key is None):
+            raise ValueError("give template_id or template_key")
+        return self
+
+
+class CompanySampleQuery(CompanyListQuery):
+    n: int = Field(default=3, ge=1, le=SAMPLE_MAX, description=f"How many companies, 1-{SAMPLE_MAX}.")
+
+
 class DevEvaluateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     company_id: int = Field(description="Company id.", examples=[102])
-    trigger: RuleTrigger = Field(description="stage_entered or intel_ready.")
+    trigger: RuleTrigger = Field(description=TRIGGER_DESCRIPTION)
     stage_key: str | None = Field(default=None, max_length=64, description="Stage; default the company's stage.")
 
 

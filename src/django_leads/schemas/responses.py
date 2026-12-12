@@ -4,6 +4,7 @@
 """Response schemas of the leads admin API v2."""
 
 from datetime import date, datetime
+from datetime import date as datetime_date  # a field named `date` cannot be annotated `date`
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -127,10 +128,38 @@ class OwnerListResponse(BaseModel):
 
 class CompanyAttributeBulkResponse(BaseModel):
     updated: int = Field(description="Companies whose attribute changed.", examples=[3])
+    skipped: int = Field(
+        description="Selected companies that did not change (already so, or deleted meanwhile).", examples=[1]
+    )
+    failed: list[int] = Field(
+        default_factory=list,
+        description="By filter: ids of a chunk that failed after an earlier one committed (not changed; try again).",
+        examples=[[]],
+    )
+
+
+class CompanyContactModeBulkResponse(BaseModel):
+    updated: int = Field(description="Companies whose contact mode changed.", examples=[3])
+    skipped: int = Field(
+        description="Selected companies that did not change (already so, or deleted meanwhile).", examples=[1]
+    )
+    failed: list[int] = Field(
+        default_factory=list,
+        description="By filter: ids of a chunk that failed after an earlier one committed (not changed; try again).",
+        examples=[[]],
+    )
 
 
 class OwnerAssignResponse(BaseModel):
     updated: int = Field(description="Companies whose owner changed.", examples=[3])
+    skipped: int = Field(
+        description="Selected companies that did not change (already so, or deleted meanwhile).", examples=[1]
+    )
+    failed: list[int] = Field(
+        default_factory=list,
+        description="By filter: ids of a chunk that failed after an earlier one committed (not changed; try again).",
+        examples=[[]],
+    )
 
 
 class CompanyResponse(BaseModel):
@@ -155,18 +184,33 @@ class CompanyResponse(BaseModel):
     last_activity_at: datetime | None = Field(description="Last timeline entry.", examples=[None])
     origin: str = Field(description="Where the lead came from.", examples=["fair"])
     attributes: dict[str, Any] = Field(description="Company attribute values by key.", examples=[{"size": "micro"}])
+    attribute_sources: dict[str, str] = Field(
+        description='{key: "audit"} for an attribute the audit analysis filled; a key absent = a person\'s value.',
+        examples=[{"shop_speed": "audit"}],
+    )
     score_points: int | None = Field(description="Points of the last scoring; null = never scored.", examples=[45])
     score_segment: str = Field(description="S1 (best) … S4 of the last scoring; empty = never scored.", examples=["S2"])
     scored_at: datetime | None = Field(description="Last scored.", examples=[None])
     owner: OwnerResponse | None = Field(description="Owner; null = none.", examples=[None])
+    contact_mode: str = Field(
+        description="Who works the company: phone, ai (automation acts only on these) or personal.", examples=["ai"]
+    )
+    contact_mode_changed_at: datetime | None = Field(
+        description="Last change of the contact mode; null = never changed.", examples=[None]
+    )
+    phone: str = Field(
+        description="A phone to call: the primary contact's, else the oldest contact's with one; empty = none.",
+        examples=["+48 600 000 000"],
+    )
 
     @classmethod
-    def of(cls, company) -> "CompanyResponse":
-        related = ("stage", "customer_uid", "owner")
+    def of(cls, company, phone: str = "") -> "CompanyResponse":
+        related = ("stage", "customer_uid", "owner", "phone")
         fields = {name: getattr(company, name) for name in cls.model_fields if name not in related}
         uid = str(company.customer_uid) if company.customer_uid else None
         owner = OwnerResponse.of(company.owner) if company.owner_id else None
-        return cls.model_validate({**fields, "stage": company.stage, "customer_uid": uid, "owner": owner})
+        values = {"stage": company.stage, "customer_uid": uid, "owner": owner, "phone": phone}
+        return cls.model_validate({**fields, **values})
 
 
 class DealCounts(BaseModel):
@@ -175,8 +219,20 @@ class DealCounts(BaseModel):
     lost: int = Field(description="Lost deals.", examples=[0])
 
 
+class RuleDrawResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    rule_id: int = Field(description="The communicate rule.", examples=[100])
+    template_key: str = Field(description="The arm (template) drawn for the company.", examples=["lead.cold.speed"])
+    message_id: int | None = Field(description="First draft written with it; null = none yet.", examples=[7])
+    created_at: datetime = Field(description="Drawn.", examples=["2026-12-08T12:00:00Z"])
+
+
 class CompanyDetailResponse(CompanyResponse):
     deals: DealCounts = Field(description="Deals of the company per stage kind.")
+    rule_draws: list[RuleDrawResponse] = Field(
+        default_factory=list, description="The A/B arm each communicate rule drew for the company (once per rule)."
+    )
     contacts: list[ContactResponse] = Field(description="Contacts of the company.")
     activities: list[ActivityResponse] = Field(description="Last 20 timeline entries, newest first.")
     customer_name: str = Field(
@@ -211,6 +267,7 @@ class ImportBatchResponse(BaseModel):
     created_at: datetime = Field(description="Uploaded.", examples=["2026-09-13T12:00:00Z"])
     run_rules: bool = Field(description="Created companies enter their first stage with its rules.", examples=[False])
     owner_id: int | None = Field(description="Owner given to created and unowned matched companies.", examples=[None])
+    contact_mode: str = Field(description="Contact mode of created companies (phone, ai or personal).", examples=["ai"])
     rules_queued: int = Field(
         default=0, description="Rule evaluations queued: one per created company with run_rules.", examples=[0]
     )
@@ -251,6 +308,12 @@ class _Page(BaseModel):
 
 class CompanyListResponse(_Page):
     results: list[CompanyResponse] = Field(description="Companies of the page.")
+    selection_token: str | None = Field(
+        default=None,
+        description="Only with `selection_token=1`: a fingerprint of every matching company (for a bulk action's "
+        "`expected_token`); null over 5000 companies.",
+        examples=["9f86d081884c7d659a2feaa0c55ad015"],
+    )
 
 
 class ContactListResponse(_Page):
@@ -338,11 +401,16 @@ class ImportBatchListResponse(_Page):
     results: list[ImportBatchResponse] = Field(description="Batches, newest first.")
 
 
+class RuleArmResponse(BaseModel):
+    template_key: str = Field(description="Communicator template.", examples=["lead.cold.b2b"])
+    weight: int = Field(description="Relative weight of the draw.", examples=[1])
+
+
 class RuleResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(description="Rule id.", examples=[100])
-    trigger: str = Field(description="stage_entered or intel_ready.", examples=["stage_entered"])
+    trigger: str = Field(description="stage_entered, intel_ready or contact_mode_ai.", examples=["stage_entered"])
     stage_id: int | None = Field(description="Stage id.", examples=[102])
     action: str = Field(description="request_audit, communicate or score.", examples=["communicate"])
     template_key: str = Field(description="Communicator template.", examples=["lead.cold.b2b"])
@@ -355,6 +423,17 @@ class RuleResponse(BaseModel):
     conditions: list[dict[str, Any]] = Field(
         description="All must hold: {field, op, value}.", examples=[[{"field": "attr.size", "op": "eq", "value": "s"}]]
     )
+    arms: list[RuleArmResponse] = Field(
+        description="Templates a communicate rule draws from, with weights; one arm = no A/B; [] for other actions.",
+        examples=[[{"template_key": "lead.cold.b2b", "weight": 1}]],
+    )
+
+    @classmethod
+    def of(cls, rule) -> "RuleResponse":
+        from django_leads.services import ab_service
+
+        fields = {name: getattr(rule, name) for name in cls.model_fields if name != "arms"}
+        return cls.model_validate({**fields, "arms": ab_service.arms_of(rule)})
 
 
 class RuleListResponse(BaseModel):
@@ -371,6 +450,11 @@ class RuleRunResponse(BaseModel):
     outcome: str = Field(description="fired, skipped, blocked or cooldown; empty while claimed.", examples=["fired"])
     detail: str = Field(description="Short reason.", examples=["message 7 review_required"])
     company_name: str = Field(description="Name of the company; empty when it has none.", examples=["Example Shop"])
+    message_id: int | None = Field(description="Communicator message the run drafted; null = none.", examples=[7])
+    withdrawn_at: datetime | None = Field(
+        description="A switch away from ai withdrew the run's draft (it no longer counts for the cooldown).",
+        examples=[None],
+    )
 
     @classmethod
     def of(cls, run) -> "RuleRunResponse":
@@ -399,10 +483,16 @@ class ProfileDetailResponse(ProfileResponse):
 
 class AnalysisProfileResponse(ProfileResponse):
     is_active: bool = Field(description="Used by the analysis.", examples=[True])
+    fills_attributes: list[str] = Field(
+        description="Company attribute keys the analysis may fill.", examples=[["shop_speed"]]
+    )
 
 
 class AnalysisProfileDetailResponse(ProfileDetailResponse):
     is_active: bool = Field(description="Used by the analysis.", examples=[True])
+    fills_attributes: list[str] = Field(
+        description="Company attribute keys the analysis may fill.", examples=[["shop_speed"]]
+    )
 
 
 class ProfileListResponse(BaseModel):
@@ -435,6 +525,76 @@ class AuditRequestedResponse(BaseModel):
 
 class CustomerLinkResponse(BaseModel):
     customer_uid: str = Field(description="Linked customer uid.", examples=["0b8f..."])
+
+
+class RuleResultCounts(BaseModel):
+    sent: int = Field(description="Delivered in the range (by send day).", examples=[40])
+    replied: int = Field(description="Sent messages with at least one human reply.", examples=[3])
+    replies: dict[str, int] = Field(
+        description="Human replies by class; unclassified = none.", examples=[{"interested": 2}]
+    )
+    replies_total: int = Field(description="All human replies.", examples=[3])
+    reply_rate: float | None = Field(description="replied / sent, percent; null when nothing was sent.", examples=[7.5])
+    rejected: int = Field(description="Drafts a reviewer rejected or skipped (by review day).", examples=[5])
+    reject_reasons: dict[str, int] = Field(description="Rejections by reason; blank = none given.", examples=[{"": 5}])
+    bounces: int = Field(description="Hard bounces of sent messages.", examples=[0])
+    optouts: int = Field(description="Suspected opt-out replies.", examples=[0])
+
+
+class RuleVersionResult(BaseModel):
+    template_id: int = Field(description="Communicator template (language and audience variant).", examples=[7])
+    template_key: str = Field(description="Template key.", examples=["lead.cold.b2b"])
+    language: str = Field(description="ISO 639-1, lower case.", examples=["pl"])
+    audience: str = Field(description="Audience (lead type) of the variant; blank = every audience.", examples=[""])
+    version_id: int = Field(description="Template version id.", examples=[12])
+    version_number: int = Field(description="Version number.", examples=[3])
+    counts: RuleResultCounts = Field(description="Counts of the version.")
+
+
+class RuleArmResult(BaseModel):
+    template_key: str = Field(description="The arm (template key).", examples=["lead.cold.b2b"])
+    weight: int | None = Field(description="Weight now; null = the arm was removed from the rule.", examples=[1])
+    draws: int = Field(description="Companies that drew the arm in the range (by draw day).", examples=[50])
+    drafted: int = Field(description="Of those, companies with a first draft.", examples=[48])
+    total: RuleResultCounts = Field(description="Every template version of the arm's threads added up.")
+    versions: list[RuleVersionResult] = Field(
+        description="Per template version of the arm's threads (follow-ups under their step's template)."
+    )
+
+
+class RuleResultsResponse(BaseModel):
+    rule_id: int = Field(description="Rule id.", examples=[100])
+    date_from: date | None = Field(description="First day, inclusive.", examples=["2026-12-01"])
+    date_to: date | None = Field(description="Last day, inclusive.", examples=[None])
+    arms: list[RuleArmResult] = Field(description="Current arms in rule order, then removed arms that were drawn.")
+
+
+class CompanyDraftPreviewResponse(BaseModel):
+    company_id: int = Field(description="Company of the preview.", examples=[100])
+    contact_id: int = Field(description="Recipient whose values were used.", examples=[102])
+    template_id: int = Field(description="Communicator template previewed.", examples=[7])
+    subject: str = Field(description="Generated or rendered subject.", examples=["Quick question"])
+    body_text: str = Field(description="Generated or rendered body.", examples=["Hello, ..."])
+    rendered_prompt: str = Field(description="Prompt sent (ai_prompt); empty for static.", examples=[""])
+    model: str = Field(description="Model used; empty for static.", examples=["fake-chat"])
+    usage: dict[str, Any] = Field(
+        description="Usage as the toolbox reports it (input_tokens, output_tokens, cost); {} for static.",
+        examples=[{"input_tokens": 120, "output_tokens": 80, "cost": "0.000220"}],
+    )
+    cost: str | None = Field(
+        description="Cost of the call (decimal string, toolbox currency); null for static or when not reported.",
+        examples=["0.000220"],
+    )
+
+
+class CompanySampleItem(BaseModel):
+    id: int = Field(description="Company id.", examples=[100])
+    name: str = Field(description="Name.", examples=["Example Shop"])
+    domain: str = Field(description="Registrable domain.", examples=["example-shop-2.test"])
+
+
+class CompanySampleResponse(BaseModel):
+    results: list[CompanySampleItem] = Field(description="Companies drawn at random within the filters (≤ n).")
 
 
 class DevEvaluateResponse(BaseModel):
@@ -526,6 +686,47 @@ class FunnelResponse(BaseModel):
     transitions: list[FunnelTransition] = Field(description="Stage moves in the period, most frequent first.")
     stages: list[FunnelStage] = Field(description="Every stage in pipeline order.")
     origins: list[FunnelOrigin] = Field(description="Companies per origin, most first.")
+
+
+class TeamActivityCounts(BaseModel):
+    user_id: int = Field(description="User id.", examples=[7])
+    user: str = Field(description="Full name, else the username.", examples=["Anna Nowak"])
+    calls: int = Field(description="Calls logged: phone tasks done with an outcome.", examples=[12])
+    calls_by_result: dict[str, int] = Field(
+        default_factory=dict,
+        description="Done phone tasks per call result (not_answered, answered, call_back, wrong_number, "
+        "not_interested, meeting_booked); a result with none is absent.",
+        examples=[{"answered": 4, "not_answered": 7, "meeting_booked": 1}],
+    )
+    tasks_done: int = Field(description="Other tasks done (calls not included).", examples=[3])
+    meetings: int = Field(description="Meeting tasks created.", examples=[1])
+    handovers_ai: int = Field(description="Companies switched to contact mode ai.", examples=[20])
+    drafts_accepted: int = Field(description="Drafts accepted in review.", examples=[15])
+    drafts_edited: int = Field(description="Draft versions edited by hand in review.", examples=[4])
+    drafts_rejected: int = Field(description="Drafts rejected in review.", examples=[2])
+    drafts_escalated: int = Field(description="Drafts escalated to another person.", examples=[1])
+
+
+class TeamActivityRow(TeamActivityCounts):
+    day: date = Field(description="Day in the channel timezone.", examples=["2026-12-07"])
+
+
+class TeamActivityResponse(BaseModel):
+    date_from: date = Field(description="First day of the range.", examples=["2026-12-01"])
+    date_to: date = Field(description="Last day of the range.", examples=["2026-12-07"])
+    timezone: str = Field(description="Timezone the days are read in.", examples=["Europe/Warsaw"])
+    rows: list[TeamActivityRow] = Field(description="Per person and day with any count; by name, then day.")
+    totals: list[TeamActivityCounts] = Field(description="Per person: the sums over the range, by name.")
+
+
+class RetentionNextBatchResponse(BaseModel):
+    date: datetime_date = Field(
+        description="Day of the next anonymisation (channel timezone).", examples=["2027-01-01"]
+    )
+    cadence: str = Field(description="quarterly or continuous.", examples=["quarterly"])
+    retention_days: int = Field(description="Days of inactivity after which contacts go.", examples=[730])
+    contacts: int = Field(description="Contacts it would anonymise, as the data stands now.", examples=[42])
+    companies: int = Field(description="Companies those contacts belong to.", examples=[17])
 
 
 class GdprExportResponse(BaseModel):
@@ -717,3 +918,20 @@ class DealBoardColumn(BaseModel):
 
 class DealBoardResponse(BaseModel):
     results: list[DealBoardColumn] = Field(description="One column per deal stage in pipeline order.")
+
+
+class DraftQuotaStatus(BaseModel):
+    cap: int = Field(description="Today's sending cap of the channel (communicator).", examples=[40])
+    open_day: bool = Field(
+        description="Today is a sending day of the channel; with quota 0 on an open day the channel is alerted.",
+        examples=[True],
+    )
+    percent: int = Field(description="Draft quota as a percentage of the cap.", examples=[125])
+    quota: int = Field(description="Automated first drafts allowed today: floor(cap × percent / 100).", examples=[50])
+    used: int = Field(description="Automated first drafts created today.", examples=[50])
+    remaining: int = Field(description="quota − used, never below 0.", examples=[0])
+
+
+class DraftWaitingResponse(BaseModel):
+    waiting: int = Field(description="Companies with a rule draft waiting for the daily draft quota.", examples=[120])
+    quota: DraftQuotaStatus | None = Field(description="communicator's quota of today; null = no communicator channel.")

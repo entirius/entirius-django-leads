@@ -1,7 +1,7 @@
 
 [project]
 name = "entirius-django-leads"
-version = "0.5.1"
+version = "0.6.0"
 description = "Leads and B2B pipeline module for Entirius: companies, contacts, stages, rules and recipient selection"
 keywords = ["django", "leads", "crm", "b2b", "sales-pipeline", "gdpr", "ecommerce", "entirius"]
 classifiers = [
@@ -39,7 +39,7 @@ dependencies = [
     "entirius-django-utils>=2.3.0",
     "entirius-django-regional>=2.0.1",
     "entirius-django-agreements>=2.1.0",
-    "entirius-django-communicator>=0.5.0",
+    "entirius-django-communicator>=0.6.0",
     "entirius-django-siteintel>=0.1.0",
     # .xlsx imports (first sheet); MIT. defusedxml makes openpyxl refuse XML entity bombs.
     "openpyxl>=3.1",
@@ -54,7 +54,7 @@ contact-forms = ["entirius-django-contact-forms"]
 # (0.3.0: alerts go to one person, `recipient_user_id`).
 notifications = ["entirius-django-notifications>=0.3.0"]
 # Soft dependency: replies become tasks and tasks show in the timeline only when django_todo is installed.
-todo = ["entirius-django-todo>=0.1.0"]
+todo = ["entirius-django-todo>=0.2.0"]
 test = [
     "pytest",
     "pytest-django",
@@ -63,7 +63,7 @@ test = [
     "dj-database-url>=2.0",
     "entirius-django-contact-forms",
     "entirius-django-notifications>=0.3.0",
-    "entirius-django-todo>=0.1.0",
+    "entirius-django-todo>=0.2.0",
 ]
 
 [project.entry-points.leads_connectors]

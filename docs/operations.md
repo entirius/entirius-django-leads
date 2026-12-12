@@ -26,9 +26,14 @@ same stripped mapping, so a padded header never imports empty values. Columns (a
 
 - The company domain is `domain`, else `website`, else the email host; a free-mail host without `domain`/`website`
   is skipped.
-- A row without email and without a name creates or matches only the company.
+- A row without email and without a name creates or matches only the company — unless it has a `phone`: then it
+  creates (or, by the phone, matches) a phone-only contact. Phones match normalised: digits only, a leading `+` or
+  `00` kept as the country code (`+48 600-000-001` = `0048600000001`); a number without a country code matches only
+  the same spelling.
 - A `lead_type` that is not an active lead type of the channel (case-insensitive) imports as `UNKNOWN`, not a skip.
-- An email whose token is in `ErasedAddress` skips the whole row — no company, no contact.
+- An email whose token is in `ErasedAddress` skips the whole row — no company, no contact. So does a phone of an
+  anonymised contact (stored as a `phone-…` token of the normalised number, never the number), even next to a new
+  e-mail.
 - `attr.<key>` columns fill company attributes, `contact.attr.<key>` columns contact attributes — read only when the
   key is an active definition of the channel for that entity. Values are normalised like an API value (a
   `multiselect` cell is comma-separated, a `bool` cell `true`/`false`/`yes`/`no`/`1`/`0`); a blank cell sets nothing;
@@ -90,6 +95,17 @@ write the database rejects is redone row by row in savepoints. The file is delet
 with `stage_entered` once its chunk commits — one `evaluate_rules` task on `leads_default` per created company, and
 from there the first stage's rules (drafts for review). Matched companies fire nothing. The batch shows `run_rules`
 and `rules_queued` (= created companies); size the queue and the reviewers for it before importing a large file.
+The rules' `request_audit` and `communicate` act only on `ai` companies, so `run_rules` drafts only with
+`contact_mode=ai` (below); other companies get `blocked: contact_mode` runs.
+
+### Contact mode of imported companies (`contact_mode`)
+
+`POST imports/` takes the multipart field `contact_mode` (`phone`, `ai`, `personal`; default `personal`);
+`leads_import_csv --contact-mode` does the same. Companies the import **creates** get it (`ImportBatch.contact_mode`);
+a matched company keeps its own mode — change it on the card or in bulk. With `ai`, every company the import created
+is handed over once its chunk commits (`concept.md` § Contact mode: Activity `note` "contact mode: ai (import)", the
+`contact_mode_ai` rules with event `contact_mode_ai:import:<batch>:<time>`), after the first-stage rules when
+`run_rules` is on (one draft per company and trigger still holds per event; the handover's own blockers apply).
 
 ### Owner of imported companies (`owner_id`)
 
@@ -150,6 +166,32 @@ The draft context of a communicator template carries the company attributes as `
 Communicator renders `str.format` placeholders, so a template writes `{attr[size]}` or `{contact_attr[role]}`. Every
 active key is present: a key without a value renders empty, a multiselect as a comma-separated list, a bool as
 `True` / `False`. A key that is not defined at all also renders empty in a fresh draft, never as a render failure.
+Values the site audit filled (`fills_attributes` of the analysis profile) render the same way.
+
+Try a template before a rule uses it: `POST companies/<id>/draft-preview/` renders it (or an unsaved edit of it) for
+one company with the context a real draft gets; `GET companies/sample/?n=3&<filters>` picks companies to try it on.
+Nothing is saved and nothing is sent.
+
+## A/B tests and audit-filled attributes
+
+- **A/B:** give a `communicate` rule two to five `arms`. Each company draws once and keeps its arm; removing an arm
+  makes only its companies draw again. Compare with `GET rules/<id>/results/?date_from=&date_to=` (draws, drafts and
+  communicator's counts per arm). Changing a weight affects only companies that have not drawn yet.
+- **One draft per company and trigger:** two `communicate` rules that both match a company on one stage no longer both
+  draft; order them so the more specific one comes first (its conditions), the general one after. The second's run
+  reads `skipped: superseded_by_rule:<id>`.
+- **Daily draft quota:** a big `ai` batch is drafted a day's worth at a time. The quota is communicator's
+  (`draft_quota_percent` of the sending cap, default 125 %); runs beyond it read `waiting: draft_quota` and the hourly
+  `django_leads.draft_waiting` drafts them best score first. `GET drafts/waiting/` shows the count and today's quota,
+  `GET companies/?draft_waiting=true` the companies. Score a batch before switching it to `ai` to control the order.
+  A channel with nothing drafted and everything waiting: check its send policy (no policy = cap 0) and the beat entry;
+  the drain alerts such a channel once a day (`high`, "Drafts are waiting: the daily draft quota is 0"). A wait ends
+  by itself after 14 days (`skipped: wait_expired`) and when a `stage_entered` company left the rule's stage
+  (`skipped: stage_changed`).
+- **Audit-filled attributes:** list the attribute keys in the analysis profile's `fills_attributes` and, optionally,
+  place `{attributes_wanted}` in its prompt. A dropped value (wrong kind or option) is the timeline entry `audit
+  attribute dropped: <key>`; a value a person set stays and the timeline shows `audit proposes <key>` — accept it by
+  setting the attribute by hand.
 
 ## GDPR
 
@@ -175,6 +217,26 @@ selected when it is not anonymised yet, its company's `last_activity_at` is olde
 stage, and the contact has no Activity of its own after the cutoff. Shorten or lengthen per channel with
 `retention_days` in Django admin.
 
+**Cadence** (`Channel.retention_batch`, Django admin): the daily task follows it per channel.
+
+- `quarterly` (default): one batch on 1 January, 1 April, 1 July and 1 October, as of 00:00 of that day in the
+  channel timezone (communicator's channel of the same idx; else `TIME_ZONE`). The first daily run within 14 days
+  before it (`WARNING_DAYS`) counts the contacts and companies that would go and notifies the role `LEADS_NOTIFY_ROLE`
+  through django_notifications (severity `medium`, subject `leads.Retention:<date>`, title `Retention on <date>: N
+  contacts of M companies`); with nothing to anonymise it notifies nobody. Only a warned batch runs: a quarter day
+  reached without its warning (the channel became quarterly that very day) waits for the next quarter. A batch the
+  beat missed runs on a later daily run within 7 days (`CATCH_UP_DAYS`), still as of its quarter day.
+  `Channel.retention_warned_for` / `retention_batch_ran_for` record the batch day warned about and the one that ran.
+  A warning django_notifications did not deliver (not installed, no channel) is not recorded: the log has `retention
+  warning ... not delivered` and the next daily run tries again; without a delivered warning the batch does not run.
+  A channel whose run raises is logged and alerted (`high`, `leads.Retention:failed:<day>`); the other channels run.
+- `continuous`: every daily run anonymises as of its own clock, without a warning (the behaviour before F12).
+
+The due set is always computed from `last_activity_at` at batch time: any activity on a company before the batch (a
+call logged, a mail, a note) takes its contacts off — nobody has to "save" a company by hand. The CMS shows them with
+the company list filter `retention_due=true` and the counts with `GET retention/next-batch/` (a dry run). A two-year
+retention is `retention_days = 730` on the channel (configuration, not code).
+
 ## Running tasks by hand
 
 | Need | Production shell | Development (`ENVIRONMENT=development`) |
@@ -182,7 +244,8 @@ stage, and the contact has no Activity of its own after the cutoff. Shorten or l
 | Import without a worker | `leads_import_csv --sync` | `POST test/import-now/` (takes `mapping` too) |
 | Evaluate rules now | `rule_service.evaluate_rules(company, trigger, stage=…)` | `POST test/evaluate/` |
 | Rotation scan | `tasks.rotate_unresponsive.delay()` | `POST test/rotate-now/` (this channel) |
-| Retention at a given clock | `tasks.anonymise_inactive.delay(as_of="<ISO>")` | `POST test/anonymise-now/` `{as_of}` (every channel) |
+| The daily retention run at a given clock (cadence, warning, batch) | `tasks.anonymise_inactive.delay(as_of="<ISO>")` | — |
+| Anonymise idle contacts now, whatever the cadence | `retention_service.anonymise_inactive(timezone.now())` | `POST test/anonymise-now/` `{as_of}` (every channel) |
 | Sweep | `tasks.fail_stale_import_batches.delay()` | — |
 | Intel analysis retry | `tasks.retry_failed_analyses.delay()` | `POST test/retry-analyses/` (every channel) |
 
@@ -217,5 +280,10 @@ Rules and rotation request real drafts; with `ai_pick` or an analysis they call 
 | Activity `legal_basis_conflict` | timeline | an import or form proposed a different basis than the recorded one; resolve with PATCH |
 | Log `django_notifications not installed — leads alerts are logged only` | log, once per process | replies and failures raise no notification |
 | Log `leads: receiver … failed` | log | a signal receiver raised; the sender was not affected |
+| Activity `handover skipped: conversation_exists` / `conversation_in_progress` | timeline | the switch to `ai` found a reply, a mail sent in the last 30 days (`CONVERSATION_RECENT_DAYS`), an unsent message or a running / paused sequence: a person decides whether to write |
+| run `waiting: draft_quota`, `GET drafts/waiting/` | `rule-runs/`, the CMS | the daily draft quota is used up; the hourly drain drafts the rest — a count that never falls means no beat entry or a channel without a send policy |
+| Log `leads: draining the draft wait of channel … failed` | log | the communicator configuration of the channel is broken (timezone, country); the other channels drain |
+| run `skipped: handover mode_changed` | `rule-runs/` | a later mode switch overtook the queued handover — expected after quick switches |
+| Activity `audit attribute dropped: <key>` / `audit proposes <key>` | timeline | the analysis answered a value the attribute refuses / a person's value differs |
 
 Prompts and rendered prompts never reach logs, Activity data or API lists.

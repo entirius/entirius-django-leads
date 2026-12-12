@@ -7,6 +7,9 @@
 Claim `rotation:<thread>` per thread: taken under the company row lock (in-flight rotations of the company count
 toward `LEADS_ROTATION_MAX`), the draft requested outside the lock, the count raised with `F()` only after a draft.
 No draft → `retry` after `LEADS_ROTATION_RETRY_HOURS`, `failed` after `LEADS_ROTATION_MAX_FAILURES`.
+A rotation writes a first draft to a new contact, so it counts toward the daily draft quota: with no room left the
+claim waits in `retry` (`draft_quota`, no failure counted, Activity "rotation waiting: draft_quota") and the next
+rotation scan takes it at once, not after `LEADS_ROTATION_RETRY_HOURS`.
 """
 
 import logging
@@ -20,9 +23,16 @@ from django_communicator.models import Thread
 from django_utils.toolbox import ToolboxDisabledError
 
 from django_leads import settings as leads_settings
-from django_leads.enums import ActivityKind, ClaimState, StageKind
+from django_leads.enums import CONTACT_MODE_BLOCK, ActivityKind, ClaimState, ContactMode, StageKind
 from django_leads.models import Activity, Claim, Company, Contact, Stage
-from django_leads.services import activity_service, claim_service, outreach_service, recipient_service, stage_service
+from django_leads.services import (
+    activity_service,
+    claim_service,
+    draft_quota_service,
+    outreach_service,
+    recipient_service,
+    stage_service,
+)
 from django_leads.utils.refs import company_from_ref
 
 logger = logging.getLogger(__name__)
@@ -76,15 +86,29 @@ def _claim(company: Company, thread_id: int) -> tuple[Claim | None, Contact | No
         if claim is None:
             return None, None
         data = {"thread_id": thread_id}
-        if company.do_not_contact:
-            activity_service.record(company, ActivityKind.BLOCKED, "blocked: do_not_contact", data=data)
-            return _close(claim, "do_not_contact"), None
+        if reason := _refusal(company):
+            activity_service.record(company, ActivityKind.BLOCKED, f"blocked: {reason}", data=data)
+            return _close(claim, reason), None
         contact = _next_contact(company)
         if company.rotation_count >= leads_settings.LEADS_ROTATION_MAX or contact is None:
             _park(company, data)
             return _close(claim, "parked"), None
+        if not draft_quota_service.has_room(company.channel):
+            claim_service.finish(claim, ClaimState.RETRY, draft_quota_service.DRAFT_QUOTA, attempted_at=timezone.now())
+            activity_service.record(company, ActivityKind.ROTATION, draft_quota_service.ROTATION_WAITING, data=data)
+            return claim, None
         claim_service.finish(claim, ClaimState.CLAIMED, attempted_at=timezone.now())
         return claim, contact
+
+
+def _refusal(company: Company) -> str | None:
+    """Why the company gets no rotation: do not contact, or a contact mode other than `ai` (a person works it — the
+    thread is closed for good; a later switch to `ai` is a handover, not a rotation)."""
+    if company.do_not_contact:
+        return "do_not_contact"
+    if company.contact_mode != ContactMode.AI:
+        return CONTACT_MODE_BLOCK
+    return None
 
 
 def _open_claim(company: Company, thread_id: int) -> Claim | None:
@@ -98,7 +122,8 @@ def _open_claim(company: Company, thread_id: int) -> Claim | None:
         return claim
     claim_service.expire_if_stale(claim)
     retry_after = timezone.now() - timedelta(hours=leads_settings.LEADS_ROTATION_RETRY_HOURS)
-    return claim if claim.state == ClaimState.RETRY and claim.attempted_at <= retry_after else None
+    due = claim.detail == draft_quota_service.DRAFT_QUOTA or claim.attempted_at <= retry_after
+    return claim if claim.state == ClaimState.RETRY and due else None
 
 
 def _close(claim: Claim, detail: str) -> Claim:
@@ -110,7 +135,9 @@ def _draft(claim: Claim, contact: Contact, thread_id: int) -> Contact | None:
     """Outside the claim lock; `request_draft` takes the gate on locked rows. The count and marker only after a draft."""
     company = claim.company
     try:
-        message = outreach_service.request_draft(company, contact, _template_key(company), actor="system")
+        message = outreach_service.request_draft(
+            company, contact, _template_key(company), actor=outreach_service.ROTATION_ACTOR
+        )
     except ToolboxDisabledError:  # no failure counted: tried again after `LEADS_ROTATION_RETRY_HOURS`
         claim_service.finish(claim, ClaimState.RETRY, "toolbox_disabled")
         return None

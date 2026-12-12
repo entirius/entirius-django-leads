@@ -25,7 +25,14 @@ from django_utils.toolbox.schemas import CompletionRequest
 from django_leads import settings as leads_settings
 from django_leads.enums import UNKNOWN_LEAD_TYPE, ActivityKind, ClaimState, RuleTrigger
 from django_leads.models import AnalysisProfile, Claim, Company
-from django_leads.services import activity_service, alert_service, claim_service, lead_type_service, rule_service
+from django_leads.services import (
+    activity_service,
+    alert_service,
+    claim_service,
+    fill_service,
+    lead_type_service,
+    rule_service,
+)
 from django_leads.settings import LEADS_ANALYSIS_MAX_HOOKS
 from django_leads.utils.domains import registrable_domain
 from django_leads.utils.prompts import json_summary, prompt_messages
@@ -134,8 +141,17 @@ def _run_claimed(claim: Claim, company: Company, audit: Audit, succeeded_sources
         _analysis_skipped(claim, company)
         return False
     claim_service.finish(claim, ClaimState.DONE)
-    rule_service.evaluate_rules(company, RuleTrigger.INTEL_READY, event=f"audit:{audit.pk}")
+    rule_service.evaluate_rules(company, RuleTrigger.INTEL_READY, event=intel_event(audit, company))
     return True
+
+
+def intel_event(audit: Audit, company: Company) -> str:
+    """`audit:<id>` — one rule run per audit — plus the time of the company's last contact mode change: after a
+    handover to `ai` the same (reused) audit fires the `intel_ready` rules again, even when they ran (or were
+    refused by the contact mode) for it before."""
+    event = f"audit:{audit.pk}"
+    changed = company.contact_mode_changed_at
+    return f"{event}:{changed.isoformat()}" if changed else event
 
 
 def _analysis_skipped(claim: Claim, company: Company) -> None:
@@ -170,10 +186,12 @@ def _analyse(company: Company, audit: Audit) -> None:
     profile = AnalysisProfile.objects.filter(channel=company.channel, key=ANALYSIS_KEY, is_active=True).first()
     if profile is None:
         raise AnalysisFailed("no_profile")
+    fills = fill_service.wanted(profile)
+    values = {**_prompt_values(company, audit), "attributes_wanted": fill_service.wanted_text(fills)}
     request = CompletionRequest(
         model=profile.model,
-        messages=prompt_messages(profile.prompt_text, _prompt_values(company, audit)),
-        json_schema=profile.json_schema or None,
+        messages=prompt_messages(fill_service.prompt_template(profile, fills), values),
+        json_schema=fill_service.json_schema(profile, fills),
         tags=[ANALYSIS_KEY, f"channel:{company.channel.idx}"],
     )
     try:
@@ -181,7 +199,7 @@ def _analyse(company: Company, audit: Audit) -> None:
             response = client.complete(request)
     except ToolboxError as error:
         raise AnalysisFailed(error.code or type(error).__name__, transient=is_transient(error)) from None
-    _apply(company, response.parsed, usage=response.usage.model_dump())
+    _apply(company, response.parsed, usage=response.usage.model_dump(), fills=fills)
 
 
 def _prompt_values(company: Company, audit: Audit) -> dict[str, str]:
@@ -194,7 +212,8 @@ def _prompt_values(company: Company, audit: Audit) -> dict[str, str]:
     return {**values, **summaries}
 
 
-def _apply(company: Company, parsed: dict | None, *, usage: dict) -> None:
+def _apply(company: Company, parsed: dict | None, *, usage: dict, fills: list | None = None) -> None:
+    """Hooks, platform and the lead type guess; then the profile's attributes from `attributes` (`fill_service`)."""
     hooks = (parsed or {}).get("hooks")
     if not isinstance(hooks, list) or not isinstance(parsed.get("platform"), str):
         raise AnalysisFailed("schema")
@@ -203,7 +222,8 @@ def _apply(company: Company, parsed: dict | None, *, usage: dict) -> None:
     if company.lead_type == UNKNOWN_LEAD_TYPE:
         company.lead_type = _lead_type_guess(company, parsed)
     company.save(update_fields=["hooks", "platform", "lead_type", "modified_at"])
-    data = {"hooks": len(company.hooks), "platform": company.platform, "usage": usage}
+    filled = fill_service.apply(company, fills or [], parsed.get(fill_service.ANSWER_KEY))
+    data = {"hooks": len(company.hooks), "platform": company.platform, "attributes": filled, "usage": usage}
     activity_service.record(company, ActivityKind.INTEL, "intel analysed", data=data)
 
 
