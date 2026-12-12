@@ -14,8 +14,10 @@
 3. Add the beat entry `django_leads.draft_waiting`, hourly at minute 1. Without it a draft that met the daily quota
    waits for good.
 4. Check that the channel has a send policy in communicator: without one the quota is 0 and every rule draft waits.
-5. Retention now runs in quarterly batches. A channel that must anonymise every day sets `Channel.retention_batch` to
-   `continuous` (Django admin).
+5. Retention now runs in quarterly batches, and a batch runs only after its warning was delivered. **Without
+   `entirius-django-notifications` no warning leaves, so a quarterly channel never anonymises its contacts** (an error
+   is logged every day of the two weeks before the quarter). Install it, or set `Channel.retention_batch` to
+   `continuous` (Django admin), which anonymises every day as before.
 
 ### Added
 
