@@ -664,7 +664,7 @@ wheels = [
 
 [[package]]
 name = "entirius-django-communicator"
-version = "0.5.0"
+version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "celery" },
@@ -685,9 +685,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "redis" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/78/59/ec233e868b7644af4c12881d002b589ffd39c7d3ceeaa7d61bf98946869b/entirius_django_communicator-0.5.0.tar.gz", hash = "sha256:0440659790df1cbf0f00ede63055a68d4622d0f45d8ad3f94adf446b42d9804f", size = 387625, upload-time = "2026-11-29T17:11:23.479Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/b2/48c951c8faf6a67a97f39d84275bb8e457db5f82cc22466a7d3da1e7dd76/entirius_django_communicator-0.6.0.tar.gz", hash = "sha256:8b242f7864019383a1a616ec609596da4e3d557e55e518214dc4253c9a71e158", size = 448695, upload-time = "2026-12-12T10:00:42.928Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/35/60/f8b127c819e696f7af28844340ca531c89c2af488c137305930ea8383739/entirius_django_communicator-0.5.0-py3-none-any.whl", hash = "sha256:7fa02489b6f76357f4db733f6ad90160753bce791610e609baa0aa759e0095d3", size = 238527, upload-time = "2026-11-29T17:11:22.327Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/ff/28f61d6351010ba797c0e7632f17e8614424efd37012482ffb6c8e5ed0da/entirius_django_communicator-0.6.0-py3-none-any.whl", hash = "sha256:6251bf1eec6f9da8e6821f21243b739474242759c3996252b64eb0fc8a544f37", size = 271904, upload-time = "2026-12-12T10:00:41.455Z" },
 ]
 
 [[package]]
@@ -738,7 +738,7 @@ wheels = [
 
 [[package]]
 name = "entirius-django-leads"
-version = "0.5.1"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "celery" },
@@ -795,15 +795,15 @@ requires-dist = [
     { name = "djangorestframework-simplejwt", specifier = ">=5.3" },
     { name = "drf-spectacular", specifier = ">=0.27" },
     { name = "entirius-django-agreements", specifier = ">=2.1.0" },
-    { name = "entirius-django-communicator", specifier = ">=0.5.0" },
+    { name = "entirius-django-communicator", specifier = ">=0.6.0" },
     { name = "entirius-django-contact-forms", marker = "extra == 'contact-forms'" },
     { name = "entirius-django-contact-forms", marker = "extra == 'test'" },
     { name = "entirius-django-notifications", marker = "extra == 'notifications'", specifier = ">=0.3.0" },
     { name = "entirius-django-notifications", marker = "extra == 'test'", specifier = ">=0.3.0" },
     { name = "entirius-django-regional", specifier = ">=2.0.1" },
     { name = "entirius-django-siteintel", specifier = ">=0.1.0" },
-    { name = "entirius-django-todo", marker = "extra == 'test'", specifier = ">=0.1.0" },
-    { name = "entirius-django-todo", marker = "extra == 'todo'", specifier = ">=0.1.0" },
+    { name = "entirius-django-todo", marker = "extra == 'test'", specifier = ">=0.2.0" },
+    { name = "entirius-django-todo", marker = "extra == 'todo'", specifier = ">=0.2.0" },
     { name = "entirius-django-utils", specifier = ">=2.3.0" },
     { name = "factory-boy", marker = "extra == 'test'" },
     { name = "openpyxl", specifier = ">=3.1" },
@@ -878,7 +878,7 @@ wheels = [
 
 [[package]]
 name = "entirius-django-todo"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "celery" },
@@ -891,9 +891,9 @@ dependencies = [
     { name = "entirius-django-utils" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d7/ba/89694a303d5e1e4176702cd337f0b2de1323c785bf21a958d9d27ee1c648/entirius_django_todo-0.1.0.tar.gz", hash = "sha256:448e13f4aae0c7be89c9d195510750e2814c59a960eb3e91d8bdbe2cc77b2f52", size = 99662, upload-time = "2026-11-29T17:30:58.998Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/43/82/eb68f84c858bd97241f24f6abfab9401dac1f9d81b101d828e36fd1bb7e4/entirius_django_todo-0.2.0.tar.gz", hash = "sha256:95bc279e4366259f8290b95823a04fb9027c0632b8fb0f725761553cd8f8afb0", size = 109462, upload-time = "2026-12-12T09:52:05.792Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/b8/02f9f4b365943d32b4db5bd768ecebaa87736788aa03db032ce93a1c2310/entirius_django_todo-0.1.0-py3-none-any.whl", hash = "sha256:8c83e4e9cd3fb79c6ddb4b9af6d75b36fce620853b8ae61ea43f161c8fbda155", size = 30481, upload-time = "2026-11-29T17:30:58.051Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/31/36ebb602fb416ef5634fb4518898e82d3046014c03407712eec21f9588ae/entirius_django_todo-0.2.0-py3-none-any.whl", hash = "sha256:908d1bbafd8ceedb46abd44de51d60b5386ed4c4a7726782eab7f3f422e6fad8", size = 38677, upload-time = "2026-12-12T09:52:04.726Z" },
 ]
 
 [[package]]
